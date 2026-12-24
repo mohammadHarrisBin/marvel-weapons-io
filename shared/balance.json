@@ -1,0 +1,76 @@
+{
+  "arena": { "xMin": -7.0, "xMax": 7.0, "zMin": -14.2, "zMax": 2.2 },
+  "spawns": [
+    [0, 0.4],
+    [-5.0, -1.4],
+    [5.0, -1.4],
+    [-5.0, -10.2],
+    [5.0, -10.2],
+    [0, -10.6],
+    [-3.0, -5.4],
+    [3.0, -5.4]
+  ],
+  "maxPlayersPerRoom": 12,
+  "moveSpeed": 5.6,
+  "maxHp": 100,
+  "respawnMs": 3000,
+  "spawnProtectMs": 2000,
+  "killBonus": 100,
+  "weapons": {
+    "rings": {
+      "cooldownMs": 1200,
+      "rings": 10,
+      "ringDamage": 6,
+      "range": 16,
+      "coneCos": 0.86,
+      "aimRadius": 2.8
+    },
+    "mjolnir": {
+      "cooldownMs": 1700,
+      "throwDamage": 38,
+      "range": 16,
+      "aimRadius": 2.6,
+      "coneCos": 0.6,
+      "heavyThreshold": 0.25,
+      "lightningRadius": 3.2,
+      "lightningBase": 25,
+      "lightningScale": 25
+    },
+    "shield": {
+      "cooldownMs": 1300,
+      "damage": 26,
+      "bounces": 3,
+      "range": 16,
+      "aimRadius": 2.4,
+      "coneCos": 0.72,
+      "chainRange": 12,
+      "blockReduction": 0.7,
+      "blockSlow": 0.55
+    },
+    "repulsor": {
+      "palmCooldownMs": 320,
+      "palmDamage": 14,
+      "palmRange": 20,
+      "palmAimRadius": 2.4,
+      "palmConeCos": 0.8,
+      "heavyThreshold": 0.3,
+      "beamCooldownMs": 2800,
+      "beamBase": 34,
+      "beamScale": 14,
+      "beamRadius": 1.15,
+      "beamRange": 20
+    },
+    "gauntlet": {
+      "cooldownMs": 10000,
+      "radius": 5.5,
+      "damage": 60
+    },
+    "sling": {
+      "cooldownMs": 2200,
+      "castRange": 16,
+      "delayMs": 550,
+      "radius": 3.0,
+      "damage": 42
+    }
+  }
+}

@@ -1,0 +1,161 @@
+# Armory Yard
+
+A real-time multiplayer .io weapons arena in the browser. Six legendary weapons, one shared yard, the last hit takes the kill. Open a link, type a name, pick a weapon, and fight friends on phone or desktop.
+
+Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Every 3D model is built from simple shapes and every sound is synthesized with the Web Audio API. There are no image, model or audio files.
+
+## Play now
+
+**Temporary public link:** https://e383c19f141fb314-15-204-103-97.serveousercontent.com/
+
+- The first visit shows a Serveo safety screen. Tap **Continue to Site** once and the game loads over HTTPS + `wss://`.
+- This link runs through a tunnel from the current cloud workspace, so it stops when that workspace stops. It is a live demo, not permanent hosting. For a permanent URL, deploy with the Render blueprint below (takes about 2 minutes and needs your own free Render account).
+- On the tunnel, the warning redirect drops a `?room=` value, so custom room links land in Yard 01 (the main room). Room links work normally on a direct deploy.
+
+## Screenshots
+
+| Join screen | Live 1v1 on the public link |
+| --- | --- |
+| ![Join screen](docs/screenshots/entry-desktop.png) | ![Arena with two players](docs/screenshots/arena-live.png) |
+
+| Phone join | Phone combat |
+| --- | --- |
+| ![Phone join screen](docs/screenshots/entry-phone.png) | ![Phone combat with shield](docs/screenshots/arena-phone-shield.png) |
+
+## What is in the game
+
+- **Shared real-time arena.** Everyone in a room fights in the same 3D yard. Names and health bars float above fighters. Snapshots stream at 20 Hz from an authoritative 30 Hz server loop.
+- **Six weapons, six play styles.** Each weapon has its own model, animation, range, cooldown, effect and counterplay. See the table below.
+- **.io flow.** Type a name on first load (2 to 14 characters), choose a weapon, and enter. The game remembers your name and weapon in `localStorage`.
+- **Rooms and sharing.** The default room is Yard 01. `?room=your-room` opens a private room name, and the **Share** button sends the link via the native share sheet, clipboard or a copy prompt. Up to 12 fighters per room, unlimited rooms per server process.
+- **Kill feed and scoreboard.** The live leaderboard sorts by kills, then score. Score is damage dealt plus 100 per kill. Kill credit always goes to the weapon that landed the last hit.
+- **Respawn.** Fall and you respawn after 3 seconds with 2 seconds of spawn protection. Attacking removes your protection.
+- **Phone first.** The left pad moves, drag the yard to look, tap the yard or a rival to aim and attack, and use the round action button (tap or hold to charge). **NEXT** and the bottom dock switch weapons, and **BLOCK** appears when you hold the shield. Ping and player count stay visible at the top. Desktop uses WASD, mouse and keyboard.
+- **No accounts, no payments, no database.** One process serves the client and WebSocket endpoint.
+
+## Controls
+
+### Desktop
+
+| Input | Action |
+| --- | --- |
+| `W A S D` / arrow keys | Move around the yard |
+| Click / tap the yard | Attack at the cursor |
+| Hold click or `Space` (Mjolnir, Repulsor) | Charge, release for lightning or the unibeam |
+| Drag | Look around |
+| Hold `F` (Shield) | Block stance |
+| `1` – `6`, `Q` / `E`, right-click | Switch weapon |
+
+### Phone
+
+| Input | Action |
+| --- | --- |
+| Left pad | Move around the yard |
+| Tap rival / FIRE button | Attack (tap the yard to aim) |
+| Hold FIRE | Charge Mjolnir or the unibeam |
+| Drag the yard | Look around |
+| Hold BLOCK | Guard with the shield (70% less damage, slower movement) |
+| Dock buttons / NEXT | Switch weapon |
+
+## Weapons (PvP balance)
+
+All numbers live in [`shared/balance.json`](shared/balance.json) and are used by both the server and the client.
+
+| Weapon | Attack | Cooldown | Key PvP numbers |
+| --- | --- | --- | --- |
+| Ten Rings | Ring barrage in a forward cone | 1.2 s | 10 rings × 6 damage, range 16, cone 0.86 |
+| Mjolnir | Throw hammer; hold to charge a lightning strike | 1.7 s | 38 throw damage; charged lightning 25 + 25 × charge, radius 3.2 |
+| Captain's Shield | Ricochet disc that chains to up to 3 targets; hold to block | 1.3 s | 26 damage per target, chain range 12, block cuts damage 70% and slows movement to 55% |
+| Repulsor | Palm blasts; hold to charge the unibeam | 0.32 s palm / 2.8 s beam | 14 palm damage; beam 34 + 14 × charge, radius 1.15, range 20 |
+| Infinity Gauntlet | Close-range snap | 10 s | 60 damage in radius 5.5 around the caster |
+| Sling Ring | Portal strike at a target point | 2.2 s | 42 damage, radius 3, lands 550 ms after cast, cast range 16 |
+
+Arena rules: 100 HP, move speed 5.6, respawn 3 s, spawn protection 2 s, kill bonus 100. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
+
+## Run locally
+
+Requires Node.js 20.10 or newer.
+
+```bash
+npm install
+npm run dev
+```
+
+Open http://localhost:3000. `npm run dev` starts one process: Vite middleware plus the WebSocket server on `/ws`.
+
+Production build:
+
+```bash
+npm run build
+npm start
+```
+
+Open http://localhost:3000 and share your LAN or public URL. The server reads `PORT` and `HOST` (defaults `3000` and `0.0.0.0`) and exposes `GET /health` with live player and room counts.
+
+Multiplayer test with two real WebSocket clients:
+
+```bash
+npm run test:mp
+```
+
+It checks joining, room isolation, seeing each other, server-authoritative movement, ring damage, shield block reduction, charged Mjolnir kill credit, respawn with protection, sling portal delay, duplicate-name handling and the health endpoint.
+
+## Deploy permanent hosting
+
+### Render (recommended, free plan)
+
+1. Push this repo to GitHub.
+2. In the Render dashboard choose **New → Blueprint**, pick the repo, and apply [`render.yaml`](render.yaml).
+3. Render runs `npm ci && npm run build` and `npm start`, checks `/health`, and gives you a public `https://…onrender.com` URL with WebSocket support.
+
+The free plan sleeps after 15 minutes without visitors, so the first load can take 30 to 60 seconds.
+
+### Docker (any VPS or container host)
+
+```bash
+docker build -t marvel-weapons-io .
+docker run -p 3000:3000 marvel-weapons-io
+```
+
+Put it behind any HTTPS reverse proxy that forwards WebSocket upgrades on `/ws` (Caddy and nginx both do this). Set `PORT` if the host requires a specific port.
+
+## Project layout
+
+```
+server/
+  index.mjs             HTTP server, static dist/ or Vite middleware, /ws WebSocket, /health
+  arena.mjs             Authoritative rooms, movement, weapons, damage, respawn, snapshots
+shared/
+  balance.json          Single source of truth for arena and weapon balance
+src/
+  App.tsx               Join flow, HUD, leaderboard, kill feed, dock, touch controls
+  components/
+    EntryScreen.tsx     Name entry, weapon picker, room/share row, controls help
+    Icons.tsx           Inline SVG weapon icons
+  game/
+    MultiplayerGame.ts  WebSocket client, prediction, camera, input, weapon visuals, FX
+    props.ts            Fighter, weapon and prop models made from primitives
+    yard.ts             Courtyard scene, lights, textures, ambience
+    fx.ts               Particle pools, glow sprite and beam helpers
+    audio.ts            Synthesized sound effects
+    types.ts            Shared client types and weapon metadata
+  styles.css            Full-screen game UI styles
+tests/
+  multiplayer.test.mjs  Two-client end-to-end WebSocket test (npm run test:mp)
+docs/screenshots/       README screenshots
+Dockerfile              Multi-stage production image
+render.yaml             Render Blueprint (free plan, Singapore region)
+```
+
+## How it works
+
+- **Server authority.** `server/arena.mjs` owns player positions, health, cooldowns, projectiles, the delayed sling strike, kills and respawns. Clients send small intent messages (`input`, `attack`, `block`, `switch`).
+- **Client prediction.** The local player predicts movement, charges, cooldowns and its own cast visuals, then reconciles against server snapshots. Other players are interpolated from snapshots so movement stays smooth at phone latency.
+- **Shared balance.** `shared/balance.json` is imported by both the server and the client, so damage numbers, ranges and cooldowns cannot drift apart.
+- **Weapon identity.** Each attack is resolved on the server with a weapon id. Damage events carry the attacker and weapon, and the killing blow assigns the kill and the 100-point bonus to that weapon.
+- **Rendering.** Three.js renders the yard, fighters, weapons, particles and beams. The UI is plain React DOM on top, with a canvas overlay only for floating name tags and popups.
+
+## Notes
+
+- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included.
+- The temp public tunnel is only for a quick phone test. Deploy with Render or Docker for a link you can keep.
