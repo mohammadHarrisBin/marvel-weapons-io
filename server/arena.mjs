@@ -2,11 +2,27 @@ import balance from '../shared/balance.json' with { type: 'json' };
 
 const W = balance.weapons;
 const A = balance.arena;
+const O = balance.obstacles;
+const P = balance.pickups;
+const B = balance.bots;
 const WEAPON_IDS = Object.keys(W);
+const PLAYER_R = balance.playerRadius;
+
+const BOT_NAMES = [
+  'Bot Mjolnir',
+  'Bot Ten Rings',
+  'Bot Nova',
+  'Bot Slinger',
+  'Bot Vibranium',
+  'Bot Repulsor',
+  'Bot Snap',
+  'Bot Storm',
+];
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const round2 = (v) => Math.round(v * 100) / 100;
 const dist2 = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+const rand = (a, b) => a + Math.random() * (b - a);
 
 function sanitizeName(value) {
   return String(value ?? '')
@@ -36,21 +52,167 @@ function uniqueName(room, wanted) {
   return wanted.slice(0, 11) + ' x';
 }
 
+// ---------------------------------------------------------------- World geometry
+
+/** Push a circle (pos, r) out of every obstacle box and keep it inside the arena. */
+function resolveCircle(pos, r) {
+  for (let iter = 0; iter < 3; iter++) {
+    let moved = false;
+    for (const o of O) {
+      const minX = o.x - o.w / 2;
+      const maxX = o.x + o.w / 2;
+      const minZ = o.z - o.d / 2;
+      const maxZ = o.z + o.d / 2;
+      const cx = clamp(pos.x, minX, maxX);
+      const cz = clamp(pos.z, minZ, maxZ);
+      const dx = pos.x - cx;
+      const dz = pos.z - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r * r) continue;
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2);
+        const push = r - d;
+        pos.x += (dx / d) * push;
+        pos.z += (dz / d) * push;
+      } else {
+        const left = pos.x - minX;
+        const right = maxX - pos.x;
+        const top = pos.z - minZ;
+        const bottom = maxZ - pos.z;
+        const m = Math.min(left, right, top, bottom);
+        if (m === left) pos.x = minX - r;
+        else if (m === right) pos.x = maxX + r;
+        else if (m === top) pos.z = minZ - r;
+        else pos.z = maxZ + r;
+      }
+      moved = true;
+    }
+    pos.x = clamp(pos.x, A.xMin, A.xMax);
+    pos.z = clamp(pos.z, A.zMin, A.zMax);
+    if (!moved) break;
+  }
+  return pos;
+}
+
+function pointBlocked(x, z, margin) {
+  for (const o of O) {
+    if (Math.abs(x - o.x) <= o.w / 2 + margin && Math.abs(z - o.z) <= o.d / 2 + margin) return true;
+  }
+  return false;
+}
+
+/** True when a wall, pillar, ruin or crate stands between two points (line of sight for attacks). */
+function segmentBlocked(x1, z1, x2, z2) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  for (const o of O) {
+    const minX = o.x - o.w / 2 - 0.2;
+    const maxX = o.x + o.w / 2 + 0.2;
+    const minZ = o.z - o.d / 2 - 0.2;
+    const maxZ = o.z + o.d / 2 + 0.2;
+    let t0 = 0;
+    let t1 = 1;
+    if (Math.abs(dx) < 1e-9) {
+      if (x1 < minX || x1 > maxX) continue;
+    } else {
+      let ta = (minX - x1) / dx;
+      let tb = (maxX - x1) / dx;
+      if (ta > tb) {
+        const t = ta;
+        ta = tb;
+        tb = t;
+      }
+      t0 = Math.max(t0, ta);
+      t1 = Math.min(t1, tb);
+      if (t0 > t1) continue;
+    }
+    if (Math.abs(dz) < 1e-9) {
+      if (z1 < minZ || z1 > maxZ) continue;
+    } else {
+      let ta = (minZ - z1) / dz;
+      let tb = (maxZ - z1) / dz;
+      if (ta > tb) {
+        const t = ta;
+        ta = tb;
+        tb = t;
+      }
+      t0 = Math.max(t0, ta);
+      t1 = Math.min(t1, tb);
+      if (t0 > t1) continue;
+    }
+    if (t1 >= 0 && t0 <= 1) return true;
+  }
+  return false;
+}
+
+/** A random open point that is clear of obstacles, far from fighters and other pickups. */
+function randomOpenPoint(room, bound, clearance = 1.8) {
+  for (let i = 0; i < 50; i++) {
+    const x = rand(-bound, bound);
+    const z = rand(-bound, bound);
+    if (pointBlocked(x, z, clearance)) continue;
+    let bad = false;
+    for (const p of room.players.values()) {
+      if (p.alive && dist2(p.x, p.z, x, z) < 5) {
+        bad = true;
+        break;
+      }
+    }
+    if (bad) continue;
+    for (const pk of room.pickups.values()) {
+      if (dist2(pk.x, pk.z, x, z) < 6) {
+        bad = true;
+        break;
+      }
+    }
+    if (bad) continue;
+    return { x: round2(x), z: round2(z) };
+  }
+  return { x: 0, z: 9 };
+}
+
 /**
  * Authoritative arena rooms. The server owns positions, health, cooldowns,
- * projectiles with a delay (sling ring) and all kill credit.
+ * weapon swaps, pickups, bots, projectiles with a delay (sling ring) and all
+ * kill credit.
  */
 export class Arena {
-  constructor({ now = Date.now } = {}) {
+  constructor({ now = Date.now, bots = true, spawns = null, pickupSpots = null } = {}) {
     this.now = now;
     this.rooms = new Map();
     this.nextId = 1;
     this.lastTick = now();
+    this.botsEnabled = bots !== false;
+    // Tests can pin the spawn ring and pickup spots; normal play uses the shared world.
+    this.spawns = spawns && spawns.length ? spawns : balance.spawns;
+    this.pickupSpots = pickupSpots && pickupSpots.length ? pickupSpots : null;
+    this.nextSpot = 0;
+  }
+
+  pickupSpot() {
+    if (!this.pickupSpots) return randomOpenPoint(this.spotRoom, P.spawnBound, 1.7);
+    const s = this.pickupSpots[this.nextSpot % this.pickupSpots.length];
+    this.nextSpot++;
+    return { x: s[0], z: s[1] };
+  }
+
+  humanCount(room) {
+    let n = 0;
+    for (const p of room.players.values()) if (!p.isBot) n++;
+    return n;
+  }
+
+  botTotal() {
+    let n = 0;
+    for (const room of this.rooms.values()) {
+      for (const p of room.players.values()) if (p.isBot) n++;
+    }
+    return n;
   }
 
   playerCount() {
     let n = 0;
-    for (const room of this.rooms.values()) n += room.players.size;
+    for (const room of this.rooms.values()) n += this.humanCount(room);
     return n;
   }
 
@@ -74,7 +236,7 @@ export class Arena {
   }
 
   send(ws, msg) {
-    if (ws.readyState !== 1) return;
+    if (!ws || ws.readyState !== 1) return;
     try {
       ws.send(JSON.stringify(msg));
     } catch {
@@ -85,12 +247,11 @@ export class Arena {
   broadcast(room, msg) {
     const payload = JSON.stringify(msg);
     for (const p of room.players.values()) {
-      if (p.ws.readyState === 1) {
-        try {
-          p.ws.send(payload);
-        } catch {
-          /* socket closed while sending */
-        }
+      if (!p.ws || p.ws.readyState !== 1) continue;
+      try {
+        p.ws.send(payload);
+      } catch {
+        /* socket closed while sending */
       }
     }
   }
@@ -131,11 +292,77 @@ export class Arena {
     if (room.players.get(p.id) !== p) return;
     room.players.delete(p.id);
     this.broadcast(room, { t: 'event', k: 'leave', id: p.id, name: p.name });
-    if (room.players.size === 0) {
+    if (this.humanCount(room) === 0) {
       this.rooms.delete(room.id);
-    } else {
-      this.broadcastState(this.now());
+      return;
     }
+    this.fillBots(room, this.now());
+    this.broadcastState(this.now());
+  }
+
+  createRoom(id) {
+    const room = { id, players: new Map(), pending: [], pickups: new Map(), nextPickupId: 1 };
+    for (let i = 0; i < P.count; i++) this.createPickup(room);
+    return room;
+  }
+
+  createPickup(room) {
+    this.spotRoom = room;
+    const spot = this.pickupSpots ? this.pickupSpot() : randomOpenPoint(room, P.spawnBound, 1.7);
+    const id = `u${room.nextPickupId++}`;
+    room.pickups.set(id, { id, x: spot.x, z: spot.z, active: true, respawnAt: 0 });
+    return room.pickups.get(id);
+  }
+
+  makePlayer(room, name, weapon, isBot, now) {
+    const [x, z] = this.chooseSpawn(room);
+    const id = isBot ? `b${this.nextId++}` : `p${this.nextId++}`;
+    const p = {
+      id,
+      name,
+      ws: null,
+      conn: null,
+      room,
+      isBot,
+      weapon,
+      x,
+      z,
+      facing: Math.atan2(-x, -z),
+      moveX: 0,
+      moveZ: 0,
+      hp: balance.maxHp,
+      alive: true,
+      blocking: false,
+      kills: 0,
+      deaths: 0,
+      score: 0,
+      respawnAt: 0,
+      spawnProtectUntil: 0,
+      swapUntil: 0,
+      cooldowns: Object.fromEntries(WEAPON_IDS.map((w) => [w, 0])),
+      lastInputAt: now,
+      lastHurtAt: 0,
+      joinedAt: now,
+      bot: null,
+    };
+    if (isBot) {
+      p.bot = {
+        thinkAt: now + rand(0, 200),
+        targetId: null,
+        reactionUntil: now + rand(B.reactionMs * 0.6, B.reactionMs * 1.5),
+        nextAttackAt: now + rand(B.reactionMs, B.reactionMs * 2),
+        switchAt: now + rand(4000, 9000),
+        strafe: Math.random() < 0.5 ? -1 : 1,
+        strafeAt: now + rand(650, 1500),
+        waypoint: null,
+        detour: null,
+        stuckAt: now + 550,
+        lastX: x,
+        lastZ: z,
+        guardUntil: 0,
+      };
+    }
+    return p;
   }
 
   join(conn, msg) {
@@ -149,62 +376,276 @@ export class Arena {
     const roomId = sanitizeRoom(msg.room);
     let room = this.rooms.get(roomId);
     if (!room) {
-      room = { id: roomId, players: new Map(), pending: [] };
+      room = this.createRoom(roomId);
       this.rooms.set(roomId, room);
     }
-    if (room.players.size >= balance.maxPlayersPerRoom) {
-      this.send(conn.ws, { t: 'error', message: 'This yard is full. Ask a friend for a fresh room link.' });
+    if (this.humanCount(room) >= balance.maxPlayersPerRoom) {
+      this.send(conn.ws, { t: 'error', message: 'This arena is full. Ask a friend for a fresh room link.' });
       return;
     }
 
     const now = this.now();
     const name = uniqueName(room, wanted);
-    const id = `p${this.nextId++}`;
-    const [x, z] = this.chooseSpawn(room);
-    const p = {
-      id,
-      name,
-      ws: conn.ws,
-      conn,
-      room,
-      weapon,
-      x,
-      z,
-      facing: Math.atan2(-x, -5.4 - z),
-      moveX: 0,
-      moveZ: 0,
-      hp: balance.maxHp,
-      alive: true,
-      blocking: false,
-      kills: 0,
-      deaths: 0,
-      score: 0,
-      respawnAt: 0,
-      spawnProtectUntil: 0,
-      cooldowns: Object.fromEntries(WEAPON_IDS.map((w) => [w, 0])),
-      lastInputAt: now,
-      joinedAt: now,
-    };
+    const p = this.makePlayer(room, name, weapon, false, now);
+    p.ws = conn.ws;
+    p.conn = conn;
     conn.player = p;
-    room.players.set(id, p);
+    room.players.set(p.id, p);
+    this.fillBots(room, now);
 
     this.send(conn.ws, {
       t: 'welcome',
-      id,
+      id: p.id,
       room: roomId,
       name,
       player: this.serializePlayer(p, now),
       arena: A,
+      pickups: [...room.pickups.values()].filter((pk) => pk.active).map((pk) => ({ id: pk.id, x: pk.x, z: pk.z })),
       now,
     });
-    this.broadcast(room, { t: 'event', k: 'join', id, name });
+    this.broadcast(room, { t: 'event', k: 'join', id: p.id, name });
     this.broadcastState(now);
   }
 
+  // ---------------------------------------------------------------- Bots
+
+  fillBots(room, now) {
+    if (!this.botsEnabled) return;
+    const humans = this.humanCount(room);
+    if (humans === 0) return;
+    const want = clamp(B.fillTo - humans, B.minBots, B.maxBots);
+    const bots = [...room.players.values()].filter((p) => p.isBot);
+    while (bots.length < want) {
+      const bot = this.addBot(room, now);
+      if (!bot) break;
+      bots.push(bot);
+    }
+    while (bots.length > want) {
+      const bot = bots.pop();
+      room.players.delete(bot.id);
+    }
+    if (bots.length !== want) this.broadcastState(now);
+  }
+
+  addBot(room, now) {
+    const used = new Set([...room.players.values()].map((p) => p.name.toLowerCase()));
+    const free = BOT_NAMES.filter((n) => !used.has(n.toLowerCase()));
+    let name = free.length ? free[Math.floor(Math.random() * free.length)] : 'Bot Yard';
+    name = uniqueName(room, name);
+    const weapon = WEAPON_IDS[Math.floor(Math.random() * WEAPON_IDS.length)];
+    const bot = this.makePlayer(room, name, weapon, true, now);
+    room.players.set(bot.id, bot);
+    return bot;
+  }
+
+  botPickTarget(room, p) {
+    const now = this.now();
+    let best = null;
+    let bestScore = Infinity;
+    for (const v of room.players.values()) {
+      if (v === p || !v.alive) continue;
+      const d = dist2(p.x, p.z, v.x, v.z);
+      // humans are the preferred prey; bots fight bots only when nobody else is near
+      const score = d * (v.isBot ? 1.6 : 1) + (v.spawnProtectUntil > now ? 6 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  botPreferredRange(weapon) {
+    switch (weapon) {
+      case 'gauntlet':
+        return 2.3;
+      case 'sling':
+        return 8.5;
+      case 'shield':
+        return 6.2;
+      case 'rings':
+        return 7.5;
+      case 'mjolnir':
+        return 9.0;
+      case 'repulsor':
+        return 10.5;
+      default:
+        return 8;
+    }
+  }
+
+  botAttackRange(weapon) {
+    switch (weapon) {
+      case 'gauntlet':
+        return 4.8;
+      case 'sling':
+        return 13;
+      case 'shield':
+        return 12;
+      case 'rings':
+        return 12;
+      case 'mjolnir':
+        return 13;
+      case 'repulsor':
+        return 15;
+      default:
+        return 12;
+    }
+  }
+
+  botChooseWeapon(p, target, dist) {
+    const ready = (id) => (p.cooldowns[id] || 0) < 500;
+    if (target && target.hp <= 70 && dist < 4.8 && ready('gauntlet')) return 'gauntlet';
+    if (p.hp <= B.blockHp && dist < 9 && ready('shield')) return 'shield';
+    const pool = WEAPON_IDS.filter((id) => id !== p.weapon && id !== 'gauntlet' && ready(id));
+    if (!pool.length) return null;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  botTick(room, p, dt, now) {
+    const b = p.bot;
+    let target = b.targetId ? room.players.get(b.targetId) : null;
+    if (!target || !target.alive) {
+      target = this.botPickTarget(room, p);
+      b.targetId = target ? target.id : null;
+      if (target) {
+        b.reactionUntil = now + rand(B.reactionMs * 0.6, B.reactionMs * 1.4);
+        b.nextAttackAt = Math.max(b.nextAttackAt, b.reactionUntil);
+      }
+    }
+    if (now >= b.thinkAt) {
+      b.thinkAt = now + B.thinkMs + rand(0, 90);
+      const nt = this.botPickTarget(room, p);
+      if (nt && nt.id !== b.targetId) {
+        b.targetId = nt.id;
+        target = nt;
+        b.reactionUntil = now + rand(B.reactionMs * 0.7, B.reactionMs * 1.5);
+        b.nextAttackAt = Math.max(b.nextAttackAt, b.reactionUntil);
+      }
+    }
+
+    const speed = balance.moveSpeed * B.moveFactor;
+    let mx = 0;
+    let mz = 0;
+    let dist = Infinity;
+    if (target) {
+      const dx = target.x - p.x;
+      const dz = target.z - p.z;
+      dist = Math.hypot(dx, dz) || 1e-3;
+      const ux = dx / dist;
+      const uz = dz / dist;
+      p.facing = Math.atan2(ux, uz);
+      const pref = this.botPreferredRange(p.weapon);
+      if (now >= b.strafeAt) {
+        b.strafeAt = now + rand(700, 1600);
+        b.strafe = Math.random() < 0.5 ? -1 : 1;
+      }
+      let radial = 0;
+      if (dist > pref + 1.5) radial = 1;
+      else if (dist < pref - 1.8) radial = -1;
+      const side = radial >= 0 ? 0.55 : 0.85;
+      mx = ux * radial + -uz * b.strafe * side;
+      mz = uz * radial + ux * b.strafe * side;
+    } else {
+      if (!b.waypoint || now >= b.waypoint.until || dist2(b.waypoint.x, b.waypoint.z, p.x, p.z) < 1.3) {
+        const spot = randomOpenPoint(room, 30, 1.5);
+        b.waypoint = { x: spot.x, z: spot.z, until: now + rand(3500, 6500) };
+      }
+      const dx = b.waypoint.x - p.x;
+      const dz = b.waypoint.z - p.z;
+      const d = Math.hypot(dx, dz) || 1e-3;
+      mx = dx / d;
+      mz = dz / d;
+      p.facing = Math.atan2(mx, mz);
+    }
+
+    // Stuck? Sidestep toward a detour point for a moment.
+    if (now >= b.stuckAt) {
+      const moved = dist2(p.x, p.z, b.lastX, b.lastZ);
+      if (moved < 0.35 && (Math.abs(mx) > 0.01 || Math.abs(mz) > 0.01)) {
+        const tx = -mz * b.strafe;
+        const tz = mx * b.strafe;
+        const spot = { x: p.x + mx * 2.2 + tx * 4.5, z: p.z + mz * 2.2 + tz * 4.5 };
+        const pos = resolveCircle({ x: spot.x, z: spot.z }, PLAYER_R);
+        b.detour = { x: pos.x, z: pos.z, until: now + rand(700, 1200) };
+        b.strafe = -b.strafe;
+      }
+      b.lastX = p.x;
+      b.lastZ = p.z;
+      b.stuckAt = now + 550;
+    }
+    if (b.detour && now < b.detour.until) {
+      const dx = b.detour.x - p.x;
+      const dz = b.detour.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.5) {
+        mx = dx / d;
+        mz = dz / d;
+      }
+    }
+
+    const ml = Math.hypot(mx, mz);
+    if (ml > 1e-3) {
+      mx /= ml;
+      mz /= ml;
+    } else {
+      mx = 0;
+      mz = 0;
+    }
+    const pos = { x: p.x + mx * speed * dt, z: p.z + mz * speed * dt };
+    resolveCircle(pos, PLAYER_R);
+    p.x = pos.x;
+    p.z = pos.z;
+    p.moveX = mx;
+    p.moveZ = mz;
+    p.lastInputAt = now;
+
+    // Weapon choice with the same swap delay a human has.
+    if (now >= b.switchAt && now >= p.swapUntil) {
+      b.switchAt = now + rand(5000, 10000);
+      const choice = this.botChooseWeapon(p, target, dist);
+      if (choice && choice !== p.weapon) this.onSwitch(p, { weapon: choice });
+    }
+
+    // Shield bots turtle for a moment after taking damage at low health.
+    if (p.weapon === 'shield' && target && p.hp <= B.blockHp && dist < 11 && now - p.lastHurtAt < 900) {
+      p.blocking = true;
+      b.guardUntil = now + 650;
+    } else if (now >= b.guardUntil && p.blocking) {
+      p.blocking = false;
+    }
+
+    if (!target || p.blocking) return;
+    if (now < b.reactionUntil || now < b.nextAttackAt || now < p.swapUntil) return;
+    if ((p.cooldowns[p.weapon] || 0) > 0.5) return;
+    const w = W[p.weapon];
+    if (dist > this.botAttackRange(p.weapon)) return;
+    if (dist > 1.8 && segmentBlocked(p.x, p.z, target.x, target.z)) return;
+
+    const jitter = B.aimJitter * (0.35 + Math.min(1.2, dist / 14));
+    let tx = target.x + rand(-jitter, jitter);
+    let tz = target.z + rand(-jitter, jitter);
+    if (p.weapon === 'sling') {
+      tx += target.moveX * (w.delayMs / 1000) * 0.7;
+      tz += target.moveZ * (w.delayMs / 1000) * 0.7;
+      const t = this.clampPortalTarget(p, tx, tz, w.castRange);
+      tx = t.x;
+      tz = t.z;
+    }
+    let charge = 0;
+    if (p.weapon === 'mjolnir' && dist > 5 && Math.random() < 0.4) charge = rand(0.45, 1);
+    if (p.weapon === 'repulsor' && dist > 6 && Math.random() < 0.3) charge = rand(0.4, 1);
+    p.blocking = false;
+    this.onAttack(p, { aimX: tx, aimZ: tz, charge });
+    b.nextAttackAt = now + B.attackGapMs * rand(0.7, 1.6);
+  }
+
+  // ---------------------------------------------------------------- Input and actions
+
   chooseSpawn(room) {
-    let best = balance.spawns[0];
+    let best = this.spawns[0];
     let bestScore = -1;
-    for (const s of balance.spawns) {
+    for (const s of this.spawns) {
       let nearest = Infinity;
       for (const p of room.players.values()) {
         if (!p.alive) continue;
@@ -245,8 +686,11 @@ export class Arena {
   onSwitch(p, msg) {
     const weapon = msg.weapon;
     if (!WEAPON_IDS.includes(weapon) || p.weapon === weapon) return;
+    const now = this.now();
+    if (now < p.swapUntil) return; // one swap at a time
     p.weapon = weapon;
     p.blocking = false;
+    p.swapUntil = now + balance.swapMs;
   }
 
   aimVector(p, aimX, aimZ) {
@@ -263,7 +707,12 @@ export class Arena {
     return { x: dx, z: dz };
   }
 
-  /** Closest rival to the aim point; falls back to the best target in the aim cone. */
+  hasLineOfSight(room, p, v) {
+    if (dist2(p.x, p.z, v.x, v.z) < 1.9) return true;
+    return !segmentBlocked(p.x, p.z, v.x, v.z);
+  }
+
+  /** Closest rival to the aim point; falls back to the best target in the aim cone. Hits need line of sight. */
   pickByAim(room, p, aimX, aimZ, range, radius, coneCos) {
     const now = this.now();
     const dir = this.aimVector(p, aimX, aimZ);
@@ -279,6 +728,7 @@ export class Arena {
       const d = Math.hypot(dx, dz);
       if (d > range || d < 0.001) continue;
       const dot = (dx * dir.x + dz * dir.z) / d;
+      if (!this.hasLineOfSight(room, p, v)) continue;
       const aimD = Math.hypot(v.x - aimX, v.z - aimZ);
       if (aimD <= radius && dot > 0.05 && aimD < nearD) {
         nearD = aimD;
@@ -301,10 +751,14 @@ export class Arena {
       dx *= castRange / len;
       dz *= castRange / len;
     }
-    return {
-      x: clamp(p.x + dx, A.xMin + 0.4, A.xMax - 0.4),
-      z: clamp(p.z + dz, A.zMin + 0.4, A.zMax - 0.4),
-    };
+    const pos = resolveCircle(
+      {
+        x: clamp(p.x + dx, A.xMin + 0.4, A.xMax - 0.4),
+        z: clamp(p.z + dz, A.zMin + 0.4, A.zMax - 0.4),
+      },
+      0.6,
+    );
+    return { x: round2(pos.x), z: round2(pos.z) };
   }
 
   onAttack(p, msg) {
@@ -313,6 +767,10 @@ export class Arena {
     const room = p.room;
     const weapon = p.weapon;
     const w = W[weapon];
+    if (now < p.swapUntil) {
+      this.send(p.ws, { t: 'deny', weapon, swap: Math.round(p.swapUntil - now) });
+      return;
+    }
     let aimX = Number(msg.aimX);
     let aimZ = Number(msg.aimZ);
     if (!Number.isFinite(aimX) || !Number.isFinite(aimZ)) {
@@ -336,7 +794,7 @@ export class Arena {
       this.send(p.ws, { t: 'deny', weapon, cd: Math.round(p.cooldowns[weapon]) });
       return;
     }
-    p.cooldowns[weapon] = cdMs;
+    p.cooldowns[weapon] = Math.round(cdMs * (p.isBot ? B.cooldownFactor : 1));
     p.blocking = false;
     p.spawnProtectUntil = 0; // attacking gives up spawn protection
 
@@ -360,6 +818,7 @@ export class Arena {
         if (d > w.range || d < 0.001) continue;
         const dot = (dx * dir.x + dz * dir.z) / d;
         if (dot < w.coneCos) continue;
+        if (!this.hasLineOfSight(room, p, v)) continue;
         const aimD = Math.hypot(v.x - aimX, v.z - aimZ);
         candidates.push({ v, score: aimD + (1 - dot) * 6 + d * 0.02 });
       }
@@ -431,7 +890,7 @@ export class Arena {
           for (const v of room.players.values()) {
             if (v === p || !v.alive || chain.includes(v)) continue;
             const d = dist2(v.x, v.z, current.x, current.z);
-            if (d <= w.chainRange && d < best) {
+            if (d <= w.chainRange && d < best && !segmentBlocked(current.x, current.z, v.x, v.z)) {
               best = d;
               next = v;
             }
@@ -457,7 +916,7 @@ export class Arena {
           const proj = dx * dir.x + dz * dir.z;
           if (proj <= 0 || proj > w.beamRange) continue;
           const perp = Math.abs(dx * dir.z - dz * dir.x);
-          if (perp <= w.beamRadius) {
+          if (perp <= w.beamRadius && !segmentBlocked(p.x, p.z, v.x, v.z)) {
             const res = this.damage(room, p, v, w.beamBase + w.beamScale * charge, 'repulsor');
             if (res) hits.push(res);
           }
@@ -504,12 +963,13 @@ export class Arena {
     if (!victim.alive) return null;
     const now = this.now();
     if (victim.spawnProtectUntil > now) return null;
-    let dmg = amount;
+    let dmg = amount * (attacker.isBot ? B.damageFactor : 1);
     if (victim.blocking && victim.weapon === 'shield') {
       dmg *= 1 - W.shield.blockReduction;
     }
     dmg = Math.max(1, Math.round(dmg));
     victim.hp = Math.max(0, victim.hp - dmg);
+    victim.lastHurtAt = now;
     attacker.score += dmg;
     const killed = victim.hp <= 0;
     const hit = { id: victim.id, dmg, killed, x: round2(victim.x), z: round2(victim.z) };
@@ -570,30 +1030,96 @@ export class Arena {
     p.alive = true;
     p.blocking = false;
     p.respawnAt = 0;
+    p.swapUntil = 0;
     p.moveX = 0;
     p.moveZ = 0;
     p.spawnProtectUntil = now + balance.spawnProtectMs;
-    p.facing = Math.atan2(-x, -5.4 - z);
+    p.facing = Math.atan2(-x, -z);
     for (const w of WEAPON_IDS) p.cooldowns[w] = 0;
+    if (p.bot) {
+      p.bot.targetId = null;
+      p.bot.waypoint = null;
+      p.bot.detour = null;
+      p.bot.nextAttackAt = now + rand(B.reactionMs, B.reactionMs * 2);
+      p.bot.reactionUntil = p.bot.nextAttackAt;
+      p.bot.stuckAt = now + 550;
+      p.bot.lastX = x;
+      p.bot.lastZ = z;
+    }
     this.broadcast(room, { t: 'event', k: 'respawn', id: p.id, name: p.name, x, z });
   }
+
+  // ---------------------------------------------------------------- Pickups
+
+  updatePickups(room, now) {
+    this.spotRoom = room;
+    for (const pk of room.pickups.values()) {
+      if (!pk.active && now >= pk.respawnAt) {
+        const spot = this.pickupSpots ? this.pickupSpot() : randomOpenPoint(room, P.spawnBound, 1.7);
+        pk.x = spot.x;
+        pk.z = spot.z;
+        pk.active = true;
+        pk.respawnAt = 0;
+        this.broadcast(room, { t: 'event', k: 'pickupReady', id: pk.id, x: pk.x, z: pk.z });
+      }
+    }
+    for (const p of room.players.values()) {
+      if (p.isBot || !p.alive) continue;
+      for (const pk of room.pickups.values()) {
+        if (!pk.active) continue;
+        if (dist2(p.x, p.z, pk.x, pk.z) > P.radius) continue;
+        const cut = P.cooldownCutMs;
+        for (const w of WEAPON_IDS) p.cooldowns[w] = Math.max(0, p.cooldowns[w] - cut);
+        p.swapUntil = Math.max(0, p.swapUntil - cut);
+        const takenX = pk.x;
+        const takenZ = pk.z;
+        const spot = this.pickupSpots ? this.pickupSpot() : randomOpenPoint(room, P.spawnBound, 1.7);
+        pk.x = spot.x;
+        pk.z = spot.z;
+        pk.active = false;
+        pk.respawnAt = now + P.respawnMs;
+        this.broadcast(room, {
+          t: 'event',
+          k: 'pickup',
+          id: pk.id,
+          by: p.id,
+          byName: p.name,
+          x: pk.x,
+          z: pk.z,
+          takenX: round2(takenX),
+          takenZ: round2(takenZ),
+          cut,
+          respawnMs: P.respawnMs,
+        });
+        break;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- Tick
 
   tick(now = this.now()) {
     const dtMs = clamp(now - this.lastTick, 0, 100);
     this.lastTick = now;
     const dt = dtMs / 1000;
     for (const room of this.rooms.values()) {
-      for (const p of room.players.values()) {
+      for (const p of [...room.players.values()]) {
         for (const w of WEAPON_IDS) {
           if (p.cooldowns[w] > 0) p.cooldowns[w] = Math.max(0, p.cooldowns[w] - dtMs);
         }
         if (p.alive) {
-          const moving = now - p.lastInputAt < 1600;
-          if (moving && (p.moveX !== 0 || p.moveZ !== 0)) {
-            const slow = p.blocking && p.weapon === 'shield' ? W.shield.blockSlow : 1;
-            const speed = balance.moveSpeed * slow;
-            p.x = clamp(p.x + p.moveX * speed * dt, A.xMin, A.xMax);
-            p.z = clamp(p.z + p.moveZ * speed * dt, A.zMin, A.zMax);
+          if (p.isBot) {
+            this.botTick(room, p, dt, now);
+          } else {
+            const moving = now - p.lastInputAt < 1600;
+            if (moving && (p.moveX !== 0 || p.moveZ !== 0)) {
+              const slow = p.blocking && p.weapon === 'shield' ? W.shield.blockSlow : 1;
+              const speed = balance.moveSpeed * slow;
+              const pos = { x: p.x + p.moveX * speed * dt, z: p.z + p.moveZ * speed * dt };
+              resolveCircle(pos, PLAYER_R);
+              p.x = pos.x;
+              p.z = pos.z;
+            }
           }
         } else if (p.respawnAt > 0 && now >= p.respawnAt) {
           this.respawn(room, p, now);
@@ -606,9 +1132,10 @@ export class Arena {
           this.detonatePortal(room, item, now);
         }
       }
+      this.updatePickups(room, now);
     }
     for (const [id, room] of this.rooms) {
-      if (room.players.size === 0) this.rooms.delete(id);
+      if (this.humanCount(room) === 0) this.rooms.delete(id);
     }
   }
 
@@ -616,6 +1143,7 @@ export class Arena {
     return {
       id: p.id,
       name: p.name,
+      bot: p.isBot,
       weapon: p.weapon,
       x: round2(p.x),
       z: round2(p.z),
@@ -627,6 +1155,8 @@ export class Arena {
       deaths: p.deaths,
       score: p.score,
       cd: Math.round(p.cooldowns[p.weapon] || 0),
+      cds: WEAPON_IDS.map((w) => Math.round(p.cooldowns[w] || 0)),
+      swap: p.alive ? Math.max(0, Math.round(p.swapUntil - now)) : 0,
       respawnIn: p.alive ? 0 : Math.max(0, Math.round(((p.respawnAt - now) / 1000) * 100) / 100),
       prot: p.alive && p.spawnProtectUntil > now,
     };
@@ -638,12 +1168,11 @@ export class Arena {
       const players = [...room.players.values()].map((p) => this.serializePlayer(p, now));
       const payload = JSON.stringify({ t: 'state', now, players });
       for (const p of room.players.values()) {
-        if (p.ws.readyState === 1) {
-          try {
-            p.ws.send(payload);
-          } catch {
-            /* socket closed while sending */
-          }
+        if (!p.ws || p.ws.readyState !== 1) continue;
+        try {
+          p.ws.send(payload);
+        } catch {
+          /* socket closed while sending */
         }
       }
     }

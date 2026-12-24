@@ -118,6 +118,26 @@ export interface LeaderRow {
   score: number;
   weapon: WeaponId;
   isMe: boolean;
+  bot: boolean;
+}
+
+/** One fighter on the minimap. */
+export interface MapBlip {
+  id: string;
+  x: number;
+  z: number;
+  facing: number;
+  bot: boolean;
+  isMe: boolean;
+  alive: boolean;
+  hp: number;
+  weapon: WeaponId;
+}
+
+export interface MapPickup {
+  id: string;
+  x: number;
+  z: number;
 }
 
 export interface ArenaHud {
@@ -134,6 +154,9 @@ export interface ArenaHud {
   score: number;
   cooldownMs: number;
   cooldownMaxMs: number;
+  cooldowns: Record<WeaponId, number>;
+  swapMs: number;
+  swapping: boolean;
   ready: boolean;
   charge: number;
   charging: boolean;
@@ -141,7 +164,10 @@ export interface ArenaHud {
   protected: boolean;
   ping: number;
   playerCount: number;
+  botCount: number;
   leaderboard: LeaderRow[];
+  minimap: MapBlip[];
+  pickups: MapPickup[];
 }
 
 export interface FeedItem {
@@ -164,6 +190,10 @@ export interface ArenaCallbacks {
   onToast: (text: string) => void;
 }
 
+export function emptyCooldowns(): Record<WeaponId, number> {
+  return { rings: 0, mjolnir: 0, shield: 0, repulsor: 0, gauntlet: 0, sling: 0 };
+}
+
 export function makeInitialHud(name: string, room: string, weapon: WeaponId): ArenaHud {
   const def = WEAPON_BY_ID[weapon];
   return {
@@ -180,6 +210,9 @@ export function makeInitialHud(name: string, room: string, weapon: WeaponId): Ar
     score: 0,
     cooldownMs: 0,
     cooldownMaxMs: def.cooldownMs,
+    cooldowns: emptyCooldowns(),
+    swapMs: 0,
+    swapping: false,
     ready: true,
     charge: 0,
     charging: false,
@@ -187,6 +220,9 @@ export function makeInitialHud(name: string, room: string, weapon: WeaponId): Ar
     protected: false,
     ping: 0,
     playerCount: 1,
+    botCount: 0,
     leaderboard: [],
+    minimap: [],
+    pickups: [],
   };
 }

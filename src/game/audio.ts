@@ -414,6 +414,15 @@ export class AudioSynth {
     });
   }
 
+  pickup(): void {
+    const notes = [659.25, 987.77, 1318.51, 1760];
+    notes.forEach((n, i) => {
+      this.tone({ freq: n, endFreq: n * 1.02, type: 'triangle', dur: 0.24, gain: 0.09, delay: i * 0.05, send: 0.3 });
+      this.tone({ freq: n * 2, type: 'sine', dur: 0.16, gain: 0.03, delay: i * 0.05 + 0.01 });
+    });
+    this.noise({ dur: 0.34, gain: 0.06, type: 'highpass', freq: 2600, endFreq: 6200 });
+  }
+
   dummySpawn(): void {
     this.tone({ freq: 520, endFreq: 780, type: 'sine', dur: 0.26, gain: 0.045, send: 0.35 });
     this.tone({ freq: 780, endFreq: 1040, type: 'sine', dur: 0.2, gain: 0.03, delay: 0.06, send: 0.35 });

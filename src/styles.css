@@ -2711,3 +2711,91 @@ button:focus-visible {
     font-size: 10px;
   }
 }
+
+/* ---------- v3: open-world HUD, minimap, weapon swapping ---------- */
+
+.dock-btn.cooling {
+  opacity: 0.64;
+}
+
+.dock-btn.cooling .dock-icon {
+  filter: grayscale(0.5) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.4));
+}
+
+.dock-timer-off {
+  color: rgba(214, 224, 246, 0.8);
+}
+
+.lb-row.bot .lb-dot {
+  border-radius: 2px;
+}
+
+.minimap {
+  position: absolute;
+  top: calc(94px + env(safe-area-inset-top));
+  right: 18px;
+  width: 196px;
+  aspect-ratio: 1;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: linear-gradient(160deg, rgba(9, 13, 25, 0.88), rgba(8, 11, 20, 0.66));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+}
+
+.minimap svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.minimap-tag {
+  position: absolute;
+  left: 8px;
+  top: 7px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: rgba(220, 232, 255, 0.62);
+}
+
+/* Right column: map, then ranks, then kill feed. */
+.leaderboard {
+  top: calc(302px + env(safe-area-inset-top));
+}
+
+.kill-feed {
+  top: calc(542px + env(safe-area-inset-top));
+}
+
+@media (max-width: 820px) {
+  .app.touch .minimap {
+    top: calc(68px + env(safe-area-inset-top));
+    right: 8px;
+    width: 104px;
+    border-radius: 10px;
+  }
+
+  .app.touch .minimap-tag {
+    left: 5px;
+    top: 4px;
+    font-size: 6.5px;
+    letter-spacing: 0.1em;
+  }
+
+  .app.touch .leaderboard {
+    top: calc(180px + env(safe-area-inset-top));
+    right: 8px;
+    width: 104px;
+  }
+
+  .app.touch .kill-feed {
+    top: calc(328px + env(safe-area-inset-top));
+    right: 8px;
+    width: 186px;
+  }
+}

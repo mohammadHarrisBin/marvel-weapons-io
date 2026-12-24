@@ -40,7 +40,7 @@ export async function startServer(opts = {}) {
   const dev = opts.dev ?? process.argv.includes('--dev');
   const port = opts.port ?? Number(process.env.PORT || 3000);
   const host = opts.host ?? process.env.HOST ?? '0.0.0.0';
-  const arena = new Arena();
+  const arena = new Arena({ bots: opts.bots ?? true, spawns: opts.spawns, pickupSpots: opts.pickupSpots });
   const startedAt = Date.now();
 
   let vite = null;
@@ -138,6 +138,7 @@ export async function startServer(opts = {}) {
         ok: true,
         service: 'armory-yard',
         players: arena.playerCount(),
+        bots: arena.botTotal(),
         rooms: arena.rooms.size,
         uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       });

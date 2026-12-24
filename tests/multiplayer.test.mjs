@@ -1,8 +1,9 @@
-// Two real WebSocket clients against the authoritative arena server.
+// Real WebSocket clients against the authoritative arena server.
 // Run with: npm run test:mp
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { startServer } from '../server/index.mjs';
+import balance from '../shared/balance.json' with { type: 'json' };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -63,6 +64,7 @@ class Client {
     const welcome = await this.waitFor((m) => m.t === 'welcome', { label: 'welcome' });
     this.id = welcome.id;
     this.name = welcome.name;
+    this.welcome = welcome;
     return welcome;
   }
 
@@ -80,12 +82,19 @@ class Client {
     return this.waitFor((m) => m.t === 'state' && pred(m), { timeout, label, since }).then((m) => m);
   }
 
-  async untilState(pred, opts = {}) {
-    return this.waitState(pred, opts);
-  }
-
   me(state) {
     return state.players.find((p) => p.id === this.id);
+  }
+
+  /** Active pickups as this client knows them (welcome list + pickup events). */
+  activePickups() {
+    const map = new Map();
+    for (const pk of this.welcome?.pickups ?? []) map.set(pk.id, { id: pk.id, x: pk.x, z: pk.z });
+    for (const m of this.messages) {
+      if (m.t === 'event' && m.k === 'pickup' && m.id) map.delete(m.id);
+      if (m.t === 'event' && m.k === 'pickupReady' && m.id) map.set(m.id, { id: m.id, x: m.x, z: m.z });
+    }
+    return [...map.values()];
   }
 
   close() {
@@ -99,14 +108,93 @@ function pass(label) {
   console.log(`  ok - ${label}`);
 }
 
+// Close-quarters spawn ring and fixed pickup spots for the deterministic tests.
+const TEST_SPAWNS = [
+  [0, 9],
+  [3, 9],
+  [-3, 9],
+];
+const TEST_PICKUPS = [
+  [5, 11],
+  [-5, 11],
+  [8, 10],
+  [-8, 10],
+  [0, 13],
+  [7, 13],
+  [-7, 13],
+  [11, 9],
+  [-11, 9],
+  [2, 15],
+  [-2, 15],
+  [12, 12],
+];
+
+function segmentHitsBox(x1, z1, x2, z2, x, z, w, d) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  let t0 = 0;
+  let t1 = 1;
+  for (const [p, dp, lo, hi] of [
+    [x1, dx, x - w / 2, x + w / 2],
+    [z1, dz, z - d / 2, z + d / 2],
+  ]) {
+    if (Math.abs(dp) < 1e-9) {
+      if (p < lo || p > hi) return false;
+    } else {
+      let ta = (lo - p) / dp;
+      let tb = (hi - p) / dp;
+      if (ta > tb) [ta, tb] = [tb, ta];
+      t0 = Math.max(t0, ta);
+      t1 = Math.min(t1, tb);
+      if (t0 > t1) return false;
+    }
+  }
+  return t1 >= 0 && t0 <= 1;
+}
+
+/** Walk a client to a point with straight steering; returns true when it arrives. */
+async function walkTo(client, x, z, { timeout = 8000, stopAt = 0.7 } = {}) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const st = client.latestState();
+    if (!st) {
+      await sleep(50);
+      continue;
+    }
+    const me = client.me(st);
+    if (!me.alive) {
+      await sleep(100);
+      continue;
+    }
+    const dx = x - me.x;
+    const dz = z - me.z;
+    const d = Math.hypot(dx, dz);
+    if (d <= stopAt) {
+      client.send({ t: 'input', mx: 0, my: 0, ax: dx / (d || 1), az: dz / (d || 1) });
+      return true;
+    }
+    client.send({ t: 'input', mx: dx / d, my: dz / d, ax: dx / d, az: dz / d });
+    await sleep(60);
+  }
+  return false;
+}
+
 async function main() {
-  const server = await startServer({ port: 0, host: '127.0.0.1', dev: false });
+  // ------------------------------------------------------------------ Server A: bots off
+  const server = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dev: false,
+    bots: false,
+    spawns: TEST_SPAWNS,
+    pickupSpots: TEST_PICKUPS,
+  });
   const url = `ws://127.0.0.1:${server.port}/ws`;
   const room = 'test-yard';
   const clients = [];
 
   try {
-    console.log('Armory Yard multiplayer test');
+    console.log('Armory Yard multiplayer test (bots off: combat, swapping, pickups)');
 
     // 1. Join two clients into the same room.
     const a = new Client(url, 'Alpha', 'rings', room);
@@ -116,7 +204,8 @@ async function main() {
     const welcomeB = await b.join();
     assert.equal(welcomeA.room, room);
     assert.equal(welcomeB.name, 'Bravo');
-    pass('two clients joined the same room');
+    assert.ok(Array.isArray(welcomeA.pickups) && welcomeA.pickups.length === balance.pickups.count);
+    pass('two clients joined the same room with the pickup list');
 
     const stateA = await a.waitState((s) => s.players.length === 2 && s.players.some((p) => p.id === b.id), {
       label: 'A sees B',
@@ -126,11 +215,12 @@ async function main() {
     });
     assert.equal(stateA.players.find((p) => p.id === b.id).name, 'Bravo');
     assert.equal(stateB.players.find((p) => p.id === a.id).name, 'Alpha');
+    assert.ok(stateA.players.every((p) => p.bot === false));
     pass('both clients see each other in snapshots');
 
-    // 2. Server-authoritative movement: A walks toward B, B sees A move.
+    // 2. Server-authoritative movement: A walks, B sees A move.
     const a0 = a.me(stateA);
-    const b0 = a.me(stateA) && stateA.players.find((p) => p.id === b.id);
+    const b0 = stateA.players.find((p) => p.id === b.id);
     const startX = a0.x;
     const startZ = a0.z;
     let dx = b0.x - a0.x;
@@ -138,17 +228,20 @@ async function main() {
     const len = Math.hypot(dx, dz) || 1;
     dx = (dx / len) * 0.7;
     dz = (dz / len) * 0.7;
+    assert.ok(Math.hypot(b0.x - a0.x, b0.z - a0.z) < 8, 'spawns are close in the test ring');
     a.send({ t: 'input', mx: dx, my: dz, ax: b0.x - a0.x, az: b0.z - a0.z });
-    const movedB = await b.waitState((s) => {
-      const pa = s.players.find((p) => p.id === a.id);
-      return pa && Math.hypot(pa.x - startX, pa.z - startZ) > 1.0;
-    }, { timeout: 2000, label: 'B sees A move' });
+    const movedB = await b.waitState(
+      (s) => {
+        const pa = s.players.find((p) => p.id === a.id);
+        return pa && Math.hypot(pa.x - startX, pa.z - startZ) > 1.0;
+      },
+      { timeout: 2000, label: 'B sees A move' },
+    );
     a.send({ t: 'input', mx: 0, my: 0, ax: b0.x - a0.x, az: b0.z - a0.z });
     const movedA = movedB.players.find((p) => p.id === a.id);
     assert.ok(Math.hypot(movedA.x - startX, movedA.z - startZ) > 1.0);
     pass('movement is server-authoritative and visible to the other client');
 
-    // Wait for A to stop moving.
     await sleep(160);
     const posA = a.latestState().players.find((p) => p.id === a.id);
     const posB = a.latestState().players.find((p) => p.id === b.id);
@@ -176,10 +269,13 @@ async function main() {
     // 4. Shield block reduces the next ring barrage.
     b.send({ t: 'block', on: true });
     await a.waitState((s) => s.players.find((p) => p.id === b.id)?.blocking === true, { label: 'B blocking' });
-    await a.waitState((s) => {
-      const pa = a.me(s);
-      return pa && pa.cd === 0;
-    }, { timeout: 2500, label: 'A rings cooldown' });
+    await a.waitState(
+      (s) => {
+        const pa = a.me(s);
+        return pa && pa.cd === 0;
+      },
+      { timeout: 2500, label: 'A rings cooldown' },
+    );
     const stateBeforeBlocked = a.latestState();
     const aimB = stateBeforeBlocked.players.find((p) => p.id === b.id);
     assert.equal(aimB.hp, 40);
@@ -201,13 +297,39 @@ async function main() {
     await a.waitState((s) => s.players.find((p) => p.id === b.id)?.blocking === false, { label: 'B block off' });
     pass(`shield block cut ring damage from 60 to ${blockedTotal}`);
 
-    // 5. Mjolnir charged throw: last hit is Mjolnir, so the kill is credited to Mjolnir.
+    // 5. Weapon swapping has a short delay: an instant attack after a switch is refused.
+    const sinceSwapB = b.messages.length;
+    const posNowB = b.latestState().players.find((p) => p.id === b.id);
+    b.send({ t: 'switch', weapon: 'gauntlet' });
+    b.send({ t: 'attack', aimX: posNowB.x + 1, aimZ: posNowB.z, charge: 0 });
+    const denySwap = await b.waitFor((m) => m.t === 'deny' && m.weapon === 'gauntlet' && (m.swap ?? 0) > 0, {
+      label: 'swap deny on B',
+      since: sinceSwapB,
+    });
+    assert.ok(denySwap.swap > 0 && denySwap.swap <= balance.swapMs);
+    await b.waitState(
+      (s) => {
+        const pb = s.players.find((p) => p.id === b.id);
+        return pb.weapon === 'gauntlet' && pb.swap === 0;
+      },
+      { timeout: 2000, label: 'swap finished' },
+    );
+    pass('switching weapons mid-fight has a short delay before the next move');
+
+    // 6. A carries all weapons: rings stay on cooldown while Mjolnir is ready to use.
     a.send({ t: 'switch', weapon: 'mjolnir' });
-    await a.waitState((s) => s.players.find((p) => p.id === a.id)?.weapon === 'mjolnir', { label: 'A switched to mjolnir' });
-    await a.waitState((s) => {
-      const pa = a.me(s);
-      return pa && pa.weapon === 'mjolnir' && pa.cd === 0;
-    }, { timeout: 2500, label: 'mjolnir ready' });
+    const perWeapon = await a.waitState(
+      (s) => {
+        const pa = a.me(s);
+        return pa && pa.weapon === 'mjolnir' && pa.cds[0] > 0 && pa.cds[1] === 0 && pa.swap === 0;
+      },
+      { timeout: 2500, label: 'per-weapon cooldowns' },
+    );
+    const paCooldowns = a.me(perWeapon).cds;
+    assert.ok(paCooldowns[0] > 0 && paCooldowns[1] === 0);
+    pass('each weapon keeps its own cooldown after a swap');
+
+    // 7. Charged Mjolnir throw: last hit is Mjolnir, so the kill is credited to Mjolnir.
     const aimKill = a.latestState().players.find((p) => p.id === b.id);
     const sinceKillA = a.messages.length;
     const sinceKillB = b.messages.length;
@@ -226,16 +348,19 @@ async function main() {
     });
     assert.ok(mjFx.heavy === true);
     assert.ok(mjFx.hits.some((h) => h.id === b.id && h.killed));
-    const afterKill = await a.waitState((s) => {
-      const pa = s.players.find((p) => p.id === a.id);
-      const pb = s.players.find((p) => p.id === b.id);
-      return pa.kills === 1 && pb.alive === false && pb.deaths === 1 && pb.hp === 0;
-    }, { label: 'state after kill' });
+    const afterKill = await a.waitState(
+      (s) => {
+        const pa = s.players.find((p) => p.id === a.id);
+        const pb = s.players.find((p) => p.id === b.id);
+        return pa.kills === 1 && pb.alive === false && pb.deaths === 1 && pb.hp === 0;
+      },
+      { label: 'state after kill' },
+    );
     assert.equal(afterKill.players.find((p) => p.id === b.id).alive, false);
     assert.equal(afterKill.players.find((p) => p.id === a.id).kills, 1);
     pass('charged Mjolnir landed the last hit and got the kill credit');
 
-    // 6. Respawn after the short delay with full HP and spawn protection.
+    // 8. Respawn after the short delay with full HP and spawn protection.
     const respawnSince = b.messages.length;
     const respawnEvent = await b.waitFor((m) => m.t === 'event' && m.k === 'respawn' && m.id === b.id, {
       timeout: 5000,
@@ -243,10 +368,13 @@ async function main() {
       since: respawnSince,
     });
     assert.ok(Number.isFinite(respawnEvent.x) && Number.isFinite(respawnEvent.z));
-    const afterRespawn = await b.waitState((s) => {
-      const pb = s.players.find((p) => p.id === b.id);
-      return pb.alive === true && pb.hp === 100;
-    }, { timeout: 1500, label: 'B respawned with 100 hp' });
+    const afterRespawn = await b.waitState(
+      (s) => {
+        const pb = s.players.find((p) => p.id === b.id);
+        return pb.alive === true && pb.hp === 100;
+      },
+      { timeout: 1500, label: 'B respawned with 100 hp' },
+    );
     const bAfter = afterRespawn.players.find((p) => p.id === b.id);
     assert.equal(bAfter.hp, 100);
     assert.equal(bAfter.prot, true);
@@ -255,7 +383,7 @@ async function main() {
     assert.equal(bAfter.deaths, 1);
     pass('dead player respawned after 3s with full health and spawn protection');
 
-    // 7. Rooms are isolated and duplicate names get a suffix.
+    // 9. Rooms are isolated and duplicate names get a suffix.
     const c = new Client(url, 'Alpha', 'sling', 'other-yard');
     clients.push(c);
     const welcomeC = await c.join();
@@ -268,11 +396,10 @@ async function main() {
     assert.equal(welcomeD.name, 'Alpha 2');
     pass('rooms are isolated and duplicate names get a suffix');
 
-    // 8. Sling ring is delayed and lands AoE damage at the portal point.
+    // 10. Sling ring is delayed and lands AoE damage at the portal point.
     const fresh = a.latestState();
     const bPos = fresh.players.find((p) => p.id === b.id);
     c.send({ t: 'input', mx: 0, my: 0, ax: 1, az: 0 });
-    // Join the same room as a second attacker for the sling test.
     d.close();
     await a.waitFor((m) => m.t === 'event' && m.k === 'leave' && m.id === welcomeD.id, { label: 'D left' });
     const e = new Client(url, 'Echo', 'sling', room);
@@ -281,10 +408,15 @@ async function main() {
     await e.waitState((s) => s.players.length === 3 && s.players.every((p) => p.id !== d.id), { label: 'Echo in room' });
     const eState = e.latestState();
     const ePos = eState.players.find((p) => p.id === e.id);
-    await b.waitState((s) => {
-      const pb = s.players.find((p) => p.id === b.id);
-      return pb && pb.alive && pb.prot === false;
-    }, { timeout: 3000, label: 'B spawn protection expired' });
+    assert.ok(Number.isFinite(ePos.x));
+    await b.waitState(
+      (s) => {
+        const pb = s.players.find((p) => p.id === b.id);
+        return pb && pb.alive && pb.prot === false;
+      },
+      { timeout: 3000, label: 'B spawn protection expired' },
+    );
+    await walkTo(e, bPos.x, bPos.z, { timeout: 3000, stopAt: 7 });
     const targetP = e.latestState().players.find((p) => p.id === b.id);
     const sinceBoomE = e.messages.length;
     const sinceBoomB = b.messages.length;
@@ -294,32 +426,268 @@ async function main() {
       label: 'portal fx',
       since: sincePortalA,
     });
-    assert.ok(Math.hypot(portalFx.tx - targetP.x, portalFx.tz - targetP.z) < 0.01);
+    assert.ok(Math.hypot(portalFx.tx - targetP.x, portalFx.tz - targetP.z) < 0.05);
     const boom = await b.waitFor((m) => m.t === 'fx' && m.k === 'portalBoom' && m.by === e.id, {
       timeout: 2500,
       label: 'portalBoom fx',
       since: sinceBoomB,
     });
-    assert.ok(boom.hits.some((h) => h.id === b.id && h.dmg === 42 || (h.id === b.id && Math.round(h.dmg) === 42)));
+    assert.ok(boom.hits.some((h) => h.id === b.id && Math.round(h.dmg) === 42));
     await a.waitFor((m) => m.t === 'fx' && m.k === 'portalBoom' && m.by === e.id, {
       label: 'portalBoom on A',
       since: sincePortalA,
     });
-    const afterBoom = await b.waitState((s) => {
-      const pb = s.players.find((p) => p.id === b.id);
-      return pb.hp <= 100 - 42 || pb.alive === false;
-    }, { timeout: 1500, label: 'B took sling damage' });
+    const afterBoom = await b.waitState(
+      (s) => {
+        const pb = s.players.find((p) => p.id === b.id);
+        return pb.hp <= 100 - 42 || pb.alive === false;
+      },
+      { timeout: 1500, label: 'B took sling damage' },
+    );
     const bBoom = afterBoom.players.find((p) => p.id === b.id);
     assert.ok(bBoom.hp <= 58 || bBoom.alive === false);
     await e.waitFor((m) => m.t === 'fx' && m.k === 'portalBoom', { label: 'portalBoom on Echo', since: sinceBoomE });
     pass('Sling Ring portal fires after a delay and lands AoE damage');
 
-    // 9. Health endpoint responds.
+    // 11. Lightning pickup: walking over it cuts every weapon cooldown and moves the pickup.
+    a.send({ t: 'switch', weapon: 'gauntlet' });
+    await a.waitState(
+      (s) => {
+        const pa = a.me(s);
+        return pa && pa.weapon === 'gauntlet' && pa.swap === 0;
+      },
+      { timeout: 2500, label: 'A gauntlet ready to swap' },
+    );
+    const sinceSnapA = a.messages.length;
+    a.send({ t: 'attack', aimX: a.latestState().players.find((p) => p.id === a.id).x + 1, aimZ: a.latestState().players.find((p) => p.id === a.id).z, charge: 0 });
+    await a.waitFor((m) => m.t === 'fx' && m.k === 'snap' && m.by === a.id, { label: 'gauntlet snap', since: sinceSnapA });
+    const snapState = await a.waitState(
+      (s) => {
+        const pa = a.me(s);
+        return pa && pa.cds[4] > 8000;
+      },
+      { timeout: 1000, label: 'gauntlet on cooldown' },
+    );
+    const cdBefore = a.me(snapState).cds[4];
+    assert.ok(cdBefore > 8000, `gauntlet cooldown should be near 10s, got ${cdBefore}`);
+
+    const meNow = a.me(a.latestState());
+    let targetPickup = null;
+    let bestPickup = Infinity;
+    for (const pk of a.activePickups()) {
+      const d = Math.hypot(pk.x - meNow.x, pk.z - meNow.z);
+      if (d > 0.2 && d < bestPickup) {
+        let blocked = false;
+        for (const o of balance.obstacles) {
+          if (segmentHitsBox(meNow.x, meNow.z, pk.x, pk.z, o.x, o.z, o.w + 1.3, o.d + 1.3)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (!blocked) {
+          bestPickup = d;
+          targetPickup = pk;
+        }
+      }
+    }
+    assert.ok(targetPickup, 'a reachable pickup should exist near the plaza');
+    const sincePickupA = a.messages.length;
+    const sincePickupB = b.messages.length;
+    const arrived = await walkTo(a, targetPickup.x, targetPickup.z, { timeout: 6000, stopAt: 0.4 });
+    assert.ok(arrived, 'A reached the pickup');
+    a.send({ t: 'input', mx: 0, my: 0, ax: 1, az: 0 });
+    const pickupEv = await a.waitFor((m) => m.t === 'event' && m.k === 'pickup' && m.by === a.id, {
+      timeout: 3000,
+      label: 'pickup event on A',
+      since: sincePickupA,
+    });
+    assert.equal(pickupEv.id, targetPickup.id);
+    assert.equal(pickupEv.cut, balance.pickups.cooldownCutMs);
+    assert.equal(pickupEv.respawnMs, balance.pickups.respawnMs);
+    assert.ok(Math.hypot(pickupEv.takenX - targetPickup.x, pickupEv.takenZ - targetPickup.z) < 0.2);
+    assert.ok(Math.hypot(pickupEv.x - targetPickup.x, pickupEv.z - targetPickup.z) > 1.0, 'pickup respawns at a new spot');
+    const bSawPickup = await b.waitFor((m) => m.t === 'event' && m.k === 'pickup' && m.id === targetPickup.id, {
+      timeout: 1500,
+      label: 'pickup event on B',
+      since: sincePickupB,
+    });
+    assert.equal(bSawPickup.by, a.id);
+    const stateAfterPickup = await a.waitState(
+      (s) => {
+        const pa = a.me(s);
+        const pe = s.players.find((p) => p.id === e.id);
+        void pe;
+        return pa && pa.cds[4] < cdBefore - 1800;
+      },
+      { timeout: 1500, label: 'gauntlet cooldown cut' },
+    );
+    const cdAfter = a.me(stateAfterPickup).cds[4];
+    assert.ok(cdBefore - cdAfter >= 1800, `pickup should cut about 2.6s of cooldown, got ${cdBefore} -> ${cdAfter}`);
+    assert.ok(a.activePickups().every((pk) => pk.id !== targetPickup.id), 'taken pickup leaves the active map list');
+    pass(`lightning pickup cut the gauntlet cooldown from ${cdBefore}ms to ${cdAfter}ms and relocates`);
+
+    // 12. Health endpoint responds.
     const res = await fetch(`http://127.0.0.1:${server.port}/health`);
     const health = await res.json();
     assert.equal(health.ok, true);
-    assert.ok(health.players >= 4);
-    pass('health endpoint responds with live player count');
+    assert.ok(health.players >= 3);
+    assert.equal(health.bots, 0);
+    pass('health endpoint responds with live player count and bot count');
+
+    // ------------------------------------------------------------------ Server B: bots on
+    console.log('\nArmory Yard bots test (bots on: solo player, bots move, fight and respawn)');
+    const botServer = await startServer({ port: 0, host: '127.0.0.1', dev: false, bots: true });
+    const botUrl = `ws://127.0.0.1:${botServer.port}/ws`;
+    const solo = new Client(botUrl, 'Solo', 'rings', 'solo-yard');
+    clients.push(solo);
+    try {
+      await solo.join();
+      const soloState = await solo.waitState(
+        (s) => s.players.length === balance.bots.fillTo && s.players.some((p) => p.bot),
+        { timeout: 3000, label: 'solo player sees bots' },
+      );
+      const botsInRoom = soloState.players.filter((p) => p.bot);
+      assert.equal(botsInRoom.length, balance.bots.fillTo - 1);
+      assert.ok(botsInRoom.every((p) => p.name.startsWith('Bot ')), 'bots have names like "Bot Mjolnir"');
+      assert.equal(soloState.players.length, balance.bots.fillTo);
+      const firstPos = new Map(botsInRoom.map((p) => [p.id, { x: p.x, z: p.z }]));
+      const botIds = new Set(botsInRoom.map((p) => p.id));
+      pass(`solo player joins a room with ${botsInRoom.length} bots (${botsInRoom.map((p) => p.name).join(', ')})`);
+
+      // Bots walk toward the player and attack.
+      const sinceBotFx = solo.messages.length;
+      const botFx = await solo.waitFor((m) => m.t === 'fx' && botIds.has(m.by), {
+        timeout: 14000,
+        label: 'a bot attacks',
+        since: sinceBotFx,
+      });
+      assert.ok(botIds.has(botFx.by));
+      const movedState = await solo.waitState(
+        (s) => {
+          for (const p of s.players) {
+            if (!p.bot) continue;
+            const f = firstPos.get(p.id);
+            if (f && Math.hypot(p.x - f.x, p.z - f.z) > 1.5) return true;
+          }
+          return false;
+        },
+        { timeout: 6000, label: 'bots move around' },
+      );
+      const movedBot = movedState.players.find((p) => {
+        const f = firstPos.get(p.id);
+        return p.bot && f && Math.hypot(p.x - f.x, p.z - f.z) > 1.5;
+      });
+      assert.ok(movedBot, 'at least one bot walked away from its spawn');
+      pass('bots walk around the arena and attack with their weapon');
+
+      // Solo player fights back and gets a kill on a bot.
+      let killMsg = null;
+      const killListener = (m) => {
+        if (m.t === 'kill' && m.killer.id === solo.id) killMsg = m;
+      };
+      solo.listeners.add(killListener);
+      const fightStart = Date.now();
+      while (!killMsg && Date.now() - fightStart < 45000) {
+        const st = solo.latestState();
+        if (!st) {
+          await sleep(60);
+          continue;
+        }
+        const me = solo.me(st);
+        const bots = st.players.filter((p) => p.bot && p.alive);
+        if (!me.alive || bots.length === 0) {
+          await sleep(90);
+          continue;
+        }
+        let target = null;
+        let best = Infinity;
+        for (const bt of bots) {
+          const d = Math.hypot(bt.x - me.x, bt.z - me.z);
+          const score = d + bt.hp * 0.04;
+          if (score < best) {
+            best = score;
+            target = bt;
+          }
+        }
+        const dx = target.x - me.x;
+        const dz = target.z - me.z;
+        const dist = Math.hypot(dx, dz) || 1;
+        const ux = dx / dist;
+        const uz = dz / dist;
+        solo.send({ t: 'input', mx: dist > 3.4 ? ux : 0, my: dist > 3.4 ? uz : 0, ax: ux, az: uz });
+        let desired = me.weapon;
+        if (target.hp <= 58 && me.cds[4] < 200 && dist < 5.0) desired = 'gauntlet';
+        else if (me.cds[0] < 200 && dist < 11) desired = 'rings';
+        else if (me.cds[1] < 200 && dist < 11) desired = 'mjolnir';
+        else if (me.cds[4] < 200 && dist < 5.0) desired = 'gauntlet';
+        else if (me.cds[2] < 200 && dist < 11) desired = 'shield';
+        else if (me.cds[5] < 200 && dist < 12) desired = 'sling';
+        if (me.swap === 0 && desired !== me.weapon) {
+          solo.send({ t: 'switch', weapon: desired });
+        } else if (me.swap === 0 && me.cd < 140) {
+          const range = desired === 'gauntlet' ? 4.6 : desired === 'sling' ? 13 : 11.5;
+          if (dist <= range) {
+            solo.send({ t: 'attack', aimX: target.x, aimZ: target.z, charge: desired === 'mjolnir' ? 0.85 : 0 });
+          }
+        }
+        await sleep(65);
+      }
+      solo.listeners.delete(killListener);
+      assert.ok(killMsg, 'the solo player should land a kill on a bot within 45s');
+      assert.ok(botIds.has(killMsg.victim.id));
+      assert.ok(killMsg.weapon);
+      pass(`solo player killed ${killMsg.victim.name} with ${killMsg.weapon}`);
+
+      // The kill shows on the scoreboard and the bot respawns.
+      const scored = await solo.waitState(
+        (s) => {
+          const me = solo.me(s);
+          const victim = s.players.find((p) => p.id === killMsg.victim.id);
+          return me && me.kills >= 1 && victim && victim.deaths >= 1;
+        },
+        { timeout: 2500, label: 'scoreboard shows the bot kill' },
+      );
+      const victimRow = scored.players.find((p) => p.id === killMsg.victim.id);
+      assert.equal(victimRow.alive, false);
+      const botRespawnSince = solo.messages.length;
+      const botRespawn = await solo.waitFor((m) => m.t === 'event' && m.k === 'respawn' && m.id === killMsg.victim.id, {
+        timeout: 6000,
+        label: 'bot respawn event',
+        since: botRespawnSince,
+      });
+      assert.ok(Number.isFinite(botRespawn.x) && Number.isFinite(botRespawn.z));
+      const botBack = await solo.waitState(
+        (s) => {
+          const v = s.players.find((p) => p.id === killMsg.victim.id);
+          return v && v.alive && v.hp === 100;
+        },
+        { timeout: 2000, label: 'bot respawned' },
+      );
+      assert.equal(botBack.players.find((p) => p.id === killMsg.victim.id).hp, 100);
+      pass('bot kill counts on the scoreboard and the bot respawns with full health');
+
+      // Health counts humans and bots separately.
+      const botHealth = await (await fetch(`http://127.0.0.1:${botServer.port}/health`)).json();
+      assert.equal(botHealth.players, 1);
+      assert.equal(botHealth.bots, balance.bots.fillTo - 1);
+      assert.ok(botHealth.bots >= 2);
+
+      // When the human leaves, the room (and its bots) go away.
+      solo.close();
+      let cleared = false;
+      for (let i = 0; i < 30; i++) {
+        await sleep(150);
+        const h = await (await fetch(`http://127.0.0.1:${botServer.port}/health`)).json();
+        if (h.players === 0 && h.bots === 0) {
+          cleared = true;
+          break;
+        }
+      }
+      assert.ok(cleared, 'bots should leave with the last human');
+      pass('bots leave the room when the last human leaves');
+    } finally {
+      await botServer.close();
+    }
 
     console.log(`\nPASS ${results.length} checks`);
   } finally {

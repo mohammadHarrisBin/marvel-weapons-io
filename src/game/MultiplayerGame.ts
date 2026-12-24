@@ -30,15 +30,22 @@ import {
   ArenaHud,
   FlashKind,
   LeaderRow,
+  MapBlip,
+  MapPickup,
   PopupKind,
   WEAPONS,
   WEAPON_BY_ID,
   WeaponId,
+  emptyCooldowns,
 } from './types';
 
 const A = balance.arena;
 const W = balance.weapons;
 const WEAPON_IDS = Object.keys(W) as WeaponId[];
+const OBS = balance.obstacles as { x: number; z: number; w: number; d: number; h: number; kind: string }[];
+const PLAYER_R = balance.playerRadius;
+const SWAP_MS = balance.swapMs;
+const PICK = balance.pickups;
 
 const CHARGE_START_DELAY = 0.17;
 const MJOLNIR_CHARGE_TIME = 1.1;
@@ -65,6 +72,9 @@ interface NetPlayer {
   deaths: number;
   score: number;
   cd: number;
+  cds?: number[];
+  swap?: number;
+  bot?: boolean;
   respawnIn: number;
   prot: boolean;
 }
@@ -109,6 +119,7 @@ interface Actor {
   id: string;
   name: string;
   isLocal: boolean;
+  isBot: boolean;
   weapon: WeaponId;
   root: THREE.Group;
   model: PlayerModel;
@@ -238,6 +249,20 @@ interface ShieldFxInst {
   dead: boolean;
 }
 
+interface PickupInst {
+  id: string;
+  x: number;
+  z: number;
+  group: THREE.Group;
+  core: THREE.Mesh;
+  ring: THREE.Mesh;
+  glow: THREE.Sprite;
+  beam: THREE.Mesh;
+  active: boolean;
+  readyAt: number;
+  phase: number;
+}
+
 interface CastOpts {
   aimX: number;
   aimZ: number;
@@ -346,14 +371,12 @@ export class ArenaClient {
   private playerCount = 0;
   private leaderboard: LeaderRow[] = [];
   private serverCdRemaining = 0;
-  private optimisticUntil: Record<WeaponId, number> = {
-    rings: 0,
-    mjolnir: 0,
-    shield: 0,
-    repulsor: 0,
-    gauntlet: 0,
-    sling: 0,
-  };
+  private serverCds: Record<WeaponId, number> = emptyCooldowns();
+  private swapRemaining = 0;
+  private swapOptimisticUntil = 0;
+  private botCount = 0;
+  private pickups = new Map<string, PickupInst>();
+  private optimisticUntil: Record<WeaponId, number> = emptyCooldowns();
   private cdDisplayMax = W.rings.cooldownMs;
   private lastHudEmit = -1;
   private popupId = 0;
@@ -587,7 +610,7 @@ export class ArenaClient {
     switch (msg.t) {
       case 'welcome': {
         const wasReconnect = this.joined;
-        this.handleWelcome(msg as unknown as { id: string; room: string; name: string; player: NetPlayer });
+        this.handleWelcome(msg as unknown as { id: string; room: string; name: string; player: NetPlayer; pickups?: MapPickup[] });
         if (this.connectReject) this.resolveConnect();
         else if (wasReconnect) this.cb.onConnection(true);
         break;
@@ -603,11 +626,27 @@ export class ArenaClient {
         break;
       case 'event': {
         if (!this.joined) break;
-        const ev = msg as unknown as { k: string; id?: string; name?: string };
+        const ev = msg as unknown as {
+          k: string;
+          id?: string;
+          name?: string;
+          by?: string;
+          byName?: string;
+          x?: number;
+          z?: number;
+          takenX?: number;
+          takenZ?: number;
+          cut?: number;
+          respawnMs?: number;
+        };
         if (ev.k === 'join' && ev.name && ev.id !== this.myId) {
           this.cb.onFeed({ id: ++this.feedId, kind: 'info', text: `${ev.name} entered the yard` });
         } else if (ev.k === 'leave' && ev.name) {
           this.cb.onFeed({ id: ++this.feedId, kind: 'info', text: `${ev.name} left the yard` });
+        } else if (ev.k === 'pickup' && ev.id) {
+          this.onPickupTaken(ev);
+        } else if (ev.k === 'pickupReady' && ev.id && ev.x !== undefined && ev.z !== undefined) {
+          this.onPickupReady(ev.id, ev.x, ev.z);
         }
         break;
       }
@@ -646,12 +685,13 @@ export class ArenaClient {
     }
   }
 
-  private handleWelcome(msg: { id: string; room: string; name: string; player: NetPlayer }): void {
+  private handleWelcome(msg: { id: string; room: string; name: string; player: NetPlayer; pickups?: MapPickup[] }): void {
     this.myId = msg.id;
     this.room = msg.room;
     this.myName = msg.name;
     if (this.joinInfo) this.joinInfo.name = msg.name;
     this.resetArenaState();
+    this.setInitialPickups(msg.pickups ?? []);
     this.weapon = msg.player.weapon;
     this.localAlive = msg.player.alive;
     this.hp = msg.player.hp;
@@ -711,8 +751,14 @@ export class ArenaClient {
     if (this.chargeGlow) this.chargeGlow.visible = false;
     for (const w of WEAPON_IDS) this.optimisticUntil[w] = 0;
     this.serverCdRemaining = 0;
+    this.serverCds = emptyCooldowns();
+    this.swapRemaining = 0;
+    this.swapOptimisticUntil = 0;
+    for (const pk of this.pickups.values()) this.scene.remove(pk.group);
+    this.pickups.clear();
     this.leaderboard = [];
     this.playerCount = 0;
+    this.botCount = 0;
     this.shake = 0;
     this.blockT = 0;
     this.protected = false;
@@ -748,6 +794,10 @@ export class ArenaClient {
         this.score = np.score;
         this.protected = np.prot;
         this.serverCdRemaining = np.cd;
+        if (np.cds && np.cds.length === WEAPON_IDS.length) {
+          for (let i = 0; i < WEAPON_IDS.length; i++) this.serverCds[WEAPON_IDS[i]] = np.cds[i];
+        }
+        this.swapRemaining = np.swap ?? 0;
         if (!np.alive) {
           this.localBlocking = false;
           this.cancelCharging();
@@ -821,10 +871,12 @@ export class ArenaClient {
       score: p.score,
       weapon: p.weapon,
       isMe: p.id === this.myId,
+      bot: !!p.bot,
     }));
     rows.sort((x, y) => y.kills - x.kills || y.score - x.score || x.deaths - y.deaths || x.name.localeCompare(y.name));
     this.leaderboard = rows;
     this.playerCount = players.length;
+    this.botCount = players.filter((p) => p.bot).length;
   }
 
   private applyLocalWeapon(weapon: WeaponId): void {
@@ -884,6 +936,141 @@ export class ArenaClient {
     if (fx.hits && fx.hits.length) this.applyHits(fx.hits, fx.by, fx.k);
   }
 
+  // ------------------------------------------------------------ Lightning pickups
+
+  private addPickup(id: string, x: number, z: number, active: boolean): void {
+    const group = new THREE.Group();
+    group.position.set(x, 0, z);
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.36, 0),
+      new THREE.MeshBasicMaterial({ color: '#fff3c4', toneMapped: false }),
+    );
+    core.position.y = 1.3;
+    group.add(core);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.64, 0.05, 6, 20),
+      new THREE.MeshBasicMaterial({
+        color: '#ffd166',
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    ring.position.y = 1.3;
+    ring.rotation.x = Math.PI / 2;
+    group.add(ring);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.4, 5.6, 6, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: '#ffd166',
+        transparent: true,
+        opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    );
+    beam.position.y = 2.8;
+    group.add(beam);
+    const glow = makeGlowSprite('#ffd166', 2.8, 0.7);
+    glow.position.y = 1.3;
+    group.add(glow);
+    const floorRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.62, 0.86, 28),
+      new THREE.MeshBasicMaterial({
+        color: '#ffd166',
+        transparent: true,
+        opacity: 0.5,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    );
+    floorRing.rotation.x = -Math.PI / 2;
+    floorRing.position.y = 0.07;
+    group.add(floorRing);
+    group.visible = active;
+    this.scene.add(group);
+    this.pickups.set(id, { id, x, z, group, core, ring, glow, beam, active, readyAt: 0, phase: Math.random() * 10 });
+  }
+
+  private setInitialPickups(list: MapPickup[]): void {
+    for (const pk of list) {
+      if (!this.pickups.has(pk.id)) this.addPickup(pk.id, pk.x, pk.z, true);
+    }
+  }
+
+  private onPickupTaken(ev: {
+    id?: string;
+    by?: string;
+    byName?: string;
+    cut?: number;
+    respawnMs?: number;
+  }): void {
+    if (!ev.id) return;
+    const pk = this.pickups.get(ev.id);
+    if (pk && pk.active) {
+      const pos = new THREE.Vector3(pk.x, 1.3, pk.z);
+      this.glowFx(pos, '#ffe08a', 0.8, 4.2, 0.4, 0.95);
+      this.shockwaveFx(new THREE.Vector3(pk.x, 0.08, pk.z), '#ffd166', 0.4, 4.5, 0.45, 0.1);
+      this.burstSparks(pos, 26, ['#fff3c4', '#ffd166', '#ffb347', '#ffffff'], 8.0, {
+        size: 0.14,
+        life: 0.75,
+        gravity: -6,
+        up: 3.2,
+      });
+      if (ev.by === this.myId || Math.hypot(this.playerPos.x - pk.x, this.playerPos.z - pk.z) < 22) {
+        this.audio.pickup();
+      }
+      pk.active = false;
+      pk.group.visible = false;
+      pk.readyAt = this.elapsed + (ev.respawnMs ?? PICK.respawnMs) / 1000;
+    }
+    if (ev.by === this.myId) {
+      const cut = (ev.cut ?? PICK.cooldownCutMs) / 1000;
+      this.popupAt(new THREE.Vector3(this.playerPos.x, 2.7, this.playerPos.z), 'LIGHTNING', 'info', `-${cut.toFixed(1)}s cooldowns`);
+      this.cb.onToast(`Lightning boost! Every cooldown cut by ${cut.toFixed(1)}s.`);
+      this.cb.onFlash('thunder');
+    }
+  }
+
+  private onPickupReady(id: string, x: number, z: number): void {
+    let pk = this.pickups.get(id);
+    if (!pk) {
+      this.addPickup(id, x, z, true);
+      pk = this.pickups.get(id);
+    }
+    if (!pk) return;
+    pk.x = x;
+    pk.z = z;
+    pk.active = true;
+    pk.group.position.set(x, 0, z);
+    pk.group.visible = true;
+    this.glowFx(new THREE.Vector3(x, 1.2, z), '#ffd166', 0.3, 3.2, 0.45, 0.8);
+  }
+
+  private updatePickups(dt: number): void {
+    const t = this.elapsed;
+    for (const pk of this.pickups.values()) {
+      if (!pk.active) {
+        if (pk.group.visible) pk.group.visible = false;
+        continue;
+      }
+      pk.core.position.y = 1.3 + Math.sin(t * 2.3 + pk.phase) * 0.17;
+      pk.core.rotation.y += dt * 1.7;
+      pk.ring.position.y = pk.core.position.y;
+      pk.ring.rotation.x = Math.PI / 2 + Math.sin(t * 1.3 + pk.phase) * 0.45;
+      pk.ring.rotation.z += dt * 0.9;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 4 + pk.phase);
+      (pk.glow.material as THREE.SpriteMaterial).opacity = 0.55 + 0.25 * pulse;
+      (pk.beam.material as THREE.MeshBasicMaterial).opacity = 0.1 + 0.1 * pulse;
+    }
+  }
+
   // ------------------------------------------------------------ Scene and actors
 
   private setupScene(): void {
@@ -895,12 +1082,11 @@ export class ArenaClient {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setClearColor('#050812', 1);
+    this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(54, 1, 0.1, 140);
+    this.camera = new THREE.PerspectiveCamera(54, 1, 0.1, 260);
     this.scene.add(this.camera);
     this.yard = buildYard(this.scene, this.renderer, this.isMobile);
 
@@ -1167,6 +1353,7 @@ export class ArenaClient {
       id: np.id,
       name: np.name,
       isLocal,
+      isBot: !!np.bot,
       weapon: np.weapon,
       root,
       model,
@@ -1291,7 +1478,7 @@ export class ArenaClient {
     ctx.fillStyle = 'rgba(5, 9, 18, 0.72)';
     ctx.fill();
     ctx.lineWidth = actor.isLocal ? 3 : 2;
-    ctx.strokeStyle = actor.isLocal ? def.accent : 'rgba(255,255,255,0.22)';
+    ctx.strokeStyle = actor.isLocal ? def.accent : actor.isBot ? '#ff9a3c' : 'rgba(255,255,255,0.22)';
     ctx.stroke();
     ctx.lineWidth = 7;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
@@ -1666,6 +1853,7 @@ export class ArenaClient {
 
   selectWeapon(id: WeaponId): void {
     if (!this.joined || id === this.weapon) return;
+    if (this.swapRemainingMs() > 0.5) return; // finish the current swap first
     this.audio.unlock();
     this.cancelCharging();
     if (this.localBlocking) {
@@ -1676,8 +1864,10 @@ export class ArenaClient {
     this.pressing = false;
     this.dragging = false;
     if (this.chargeGlow) this.chargeGlow.visible = false;
+    this.swapOptimisticUntil = performance.now() + SWAP_MS;
     this.send({ t: 'switch', weapon: id });
     this.audio.switchWeapon();
+    this.lastHudEmit = -1;
   }
 
   cycleWeapon(dir: 1 | -1): void {
@@ -1705,9 +1895,12 @@ export class ArenaClient {
     score: number;
     ping: number;
     playerCount: number;
+    botCount: number;
+    swapMs: number;
     joined: boolean;
     blocking: boolean;
-    players: { id: string; name: string; x: number; z: number; hp: number; alive: boolean; weapon: WeaponId }[];
+    pickups: { id: string; x: number; z: number }[];
+    players: { id: string; name: string; x: number; z: number; hp: number; alive: boolean; weapon: WeaponId; bot: boolean }[];
   } {
     return {
       id: this.myId,
@@ -1723,8 +1916,11 @@ export class ArenaClient {
       score: this.score,
       ping: this.pingMs,
       playerCount: this.playerCount,
+      botCount: this.botCount,
+      swapMs: this.swapRemainingMs(),
       joined: this.joined,
       blocking: this.localBlocking,
+      pickups: [...this.pickups.values()].filter((pk) => pk.active).map((pk) => ({ id: pk.id, x: pk.x, z: pk.z })),
       players: [...this.actors.values()].map((a) => ({
         id: a.id,
         name: a.name,
@@ -1733,6 +1929,7 @@ export class ArenaClient {
         hp: a.hp,
         alive: a.alive,
         weapon: a.weapon,
+        bot: a.isBot,
       })),
     };
   }
@@ -2129,7 +2326,10 @@ export class ArenaClient {
 
   private update(dt: number): void {
     const perfNow = performance.now();
-    this.serverCdRemaining = Math.max(0, this.serverCdRemaining - dt * 1000);
+    const dtMs = dt * 1000;
+    this.serverCdRemaining = Math.max(0, this.serverCdRemaining - dtMs);
+    for (const w of WEAPON_IDS) this.serverCds[w] = Math.max(0, this.serverCds[w] - dtMs);
+    this.swapRemaining = Math.max(0, this.swapRemaining - dtMs);
 
     // Local charge timing
     if (this.charging && !this.pressing) this.cancelCharging();
@@ -2146,6 +2346,7 @@ export class ArenaClient {
     if (this.charging) this.updateCharge(dt);
 
     this.updateLocalMovement(dt);
+    this.updatePickups(dt);
 
     let raw: THREE.Vector3;
     if (this.usingPointerAim) {
@@ -2208,8 +2409,52 @@ export class ArenaClient {
     if (!this.joined || !this.localAlive) return;
     const blocking = this.localBlocking && this.weapon === 'shield';
     const speed = balance.moveSpeed * (blocking ? W.shield.blockSlow : 1);
-    this.playerPos.x = clamp(this.playerPos.x + this.moveWorldX * speed * dt, A.xMin, A.xMax);
-    this.playerPos.z = clamp(this.playerPos.z + this.moveWorldZ * speed * dt, A.zMin, A.zMax);
+    const pos = {
+      x: this.playerPos.x + this.moveWorldX * speed * dt,
+      z: this.playerPos.z + this.moveWorldZ * speed * dt,
+    };
+    this.resolveLocalCircle(pos);
+    this.playerPos.x = pos.x;
+    this.playerPos.z = pos.z;
+  }
+
+  /** Same circle-vs-box collision as the server, so local prediction matches. */
+  private resolveLocalCircle(pos: { x: number; z: number }): void {
+    for (let iter = 0; iter < 3; iter++) {
+      let moved = false;
+      for (const o of OBS) {
+        const minX = o.x - o.w / 2;
+        const maxX = o.x + o.w / 2;
+        const minZ = o.z - o.d / 2;
+        const maxZ = o.z + o.d / 2;
+        const cx = clamp(pos.x, minX, maxX);
+        const cz = clamp(pos.z, minZ, maxZ);
+        const dx = pos.x - cx;
+        const dz = pos.z - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= PLAYER_R * PLAYER_R) continue;
+        if (d2 > 1e-8) {
+          const d = Math.sqrt(d2);
+          const push = PLAYER_R - d;
+          pos.x += (dx / d) * push;
+          pos.z += (dz / d) * push;
+        } else {
+          const left = pos.x - minX;
+          const right = maxX - pos.x;
+          const top = pos.z - minZ;
+          const bottom = maxZ - pos.z;
+          const m = Math.min(left, right, top, bottom);
+          if (m === left) pos.x = minX - PLAYER_R;
+          else if (m === right) pos.x = maxX + PLAYER_R;
+          else if (m === top) pos.z = minZ - PLAYER_R;
+          else pos.z = maxZ + PLAYER_R;
+        }
+        moved = true;
+      }
+      pos.x = clamp(pos.x, A.xMin, A.xMax);
+      pos.z = clamp(pos.z, A.zMin, A.zMax);
+      if (!moved) break;
+    }
   }
 
   private sendInput(aim: AimResult): void {
@@ -2233,13 +2478,23 @@ export class ArenaClient {
     });
   }
 
+  private swapRemainingMs(): number {
+    return Math.max(this.swapRemaining, this.swapOptimisticUntil - performance.now(), 0);
+  }
+
+  /** Remaining cooldown of any weapon: server truth, local optimistic cast and swap delay. */
+  private weaponCdMs(id: WeaponId): number {
+    const opt = Math.max(0, this.optimisticUntil[id] - performance.now());
+    const base = id === this.weapon ? Math.max(this.serverCds[id], this.serverCdRemaining) : this.serverCds[id];
+    return Math.max(base, opt);
+  }
+
   private effectiveCdMs(): number {
-    const opt = Math.max(0, this.optimisticUntil[this.weapon] - performance.now());
-    return Math.max(this.serverCdRemaining, opt);
+    return Math.max(this.weaponCdMs(this.weapon), this.swapRemainingMs());
   }
 
   private canStartCharge(): boolean {
-    return this.joined && this.localAlive && this.effectiveCdMs() <= 0.5;
+    return this.joined && this.localAlive && this.weaponCdMs(this.weapon) <= 0.5 && this.swapRemainingMs() <= 0.5;
   }
 
   private beginCharging(): void {
@@ -2386,6 +2641,10 @@ export class ArenaClient {
     if (!this.joined || !this.localAlive) return;
     const actor = this.selectedActor();
     if (!actor) return;
+    if (this.swapRemainingMs() > 0.5) {
+      this.audio.dud();
+      return;
+    }
     const weapon = this.weapon;
     let heavy = false;
     let cdMs = WEAPON_BY_ID[weapon].cooldownMs;
@@ -2446,6 +2705,24 @@ export class ArenaClient {
     if (!force && this.elapsed - this.lastHudEmit < 0.05) return;
     this.lastHudEmit = this.elapsed;
     const cd = this.effectiveCdMs();
+    const cooldowns = emptyCooldowns();
+    for (const id of WEAPON_IDS) cooldowns[id] = this.weaponCdMs(id);
+    const swapMs = this.swapRemainingMs();
+    const minimap: MapBlip[] = [...this.actors.values()].map((a) => ({
+      id: a.id,
+      x: a.isLocal ? this.playerPos.x : a.pos.x,
+      z: a.isLocal ? this.playerPos.z : a.pos.z,
+      facing: a.facing,
+      bot: a.isBot,
+      isMe: a.isLocal,
+      alive: a.alive,
+      hp: a.hp,
+      weapon: a.weapon,
+    }));
+    const pickups: MapPickup[] = [];
+    for (const pk of this.pickups.values()) {
+      if (pk.active) pickups.push({ id: pk.id, x: pk.x, z: pk.z });
+    }
     const hud: ArenaHud = {
       myId: this.myId,
       name: this.myName,
@@ -2460,6 +2737,9 @@ export class ArenaClient {
       score: this.score,
       cooldownMs: cd,
       cooldownMaxMs: this.cdDisplayMax,
+      cooldowns,
+      swapMs,
+      swapping: this.localAlive && swapMs > 0.5,
       ready: this.localAlive && cd <= 0.5,
       charge: this.charge,
       charging: this.charging,
@@ -2467,7 +2747,10 @@ export class ArenaClient {
       protected: this.protected,
       ping: this.pingMs,
       playerCount: this.playerCount,
+      botCount: this.botCount,
       leaderboard: this.leaderboard,
+      minimap,
+      pickups,
     };
     this.cb.onHud(hud);
   }

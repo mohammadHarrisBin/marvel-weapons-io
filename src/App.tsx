@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { EntryScreen, roomLabel } from './components/EntryScreen';
 import { WeaponIcon } from './components/Icons';
+import { Minimap } from './components/Minimap';
 import { ArenaClient } from './game/MultiplayerGame';
 import {
   WEAPONS,
@@ -372,9 +373,11 @@ export default function App() {
       ? `CHARGING ${Math.round(hud.charge * 100)}%`
       : !hud.alive
         ? 'RESPAWNING'
-        : hud.ready
-          ? 'READY'
-          : `${(cdMs / 1000).toFixed(1)}s`
+        : hud.swapping
+          ? `SWAP ${(hud.swapMs / 1000).toFixed(1)}s`
+          : hud.ready
+            ? 'READY'
+            : `${(cdMs / 1000).toFixed(1)}s`
     : 'READY';
   const holdLabel =
     def.id === 'mjolnir' ? 'HOLD: CHARGE' : def.id === 'repulsor' ? 'HOLD: UNIBEAM' : '';
@@ -486,6 +489,8 @@ export default function App() {
               </div>
             </section>
 
+            <Minimap hud={hud} />
+
             <aside className="leaderboard" aria-label="Live leaderboard">
               <div className="lb-head">
                 <span className="lb-title">
@@ -499,7 +504,11 @@ export default function App() {
               </div>
               <div className="lb-rows">
                 {lbRows.map((row) => (
-                  <div key={row.id} className={`lb-row ${row.isMe ? 'me' : ''}`} style={{ '--accent': WEAPON_BY_ID[row.weapon].accent } as CSSProperties}>
+                  <div
+                    key={row.id}
+                    className={`lb-row ${row.isMe ? 'me' : ''} ${row.bot ? 'bot' : ''}`}
+                    style={{ '--accent': WEAPON_BY_ID[row.weapon].accent } as CSSProperties}
+                  >
                     <span className="lb-rank">{rankOf(row.id)}</span>
                     <span className="lb-dot" />
                     <span className="lb-name">{row.name}</span>
@@ -535,7 +544,7 @@ export default function App() {
                   <div className="respawn-kicker">{lastDeathBy ? `Taken down by ${lastDeathBy}` : 'You were dusted'}</div>
                   <div className="respawn-title">Respawning</div>
                   <div className="respawn-count">{respawnLeft}</div>
-                  <div className="respawn-note">Pick a new weapon from the dock while you wait.</div>
+                  <div className="respawn-note">All six weapons are yours. Swap any time from the dock.</div>
                 </div>
               </>
             )}
@@ -544,11 +553,12 @@ export default function App() {
           <nav className="dock" aria-label="Weapon picker">
             {WEAPONS.map((w, i) => {
               const active = w.id === hud.weapon;
+              const wCd = !active && hud.alive ? (hud.cooldowns[w.id] ?? 0) : 0;
               return (
                 <button
                   key={w.id}
                   type="button"
-                  className={`dock-btn ${active ? 'active' : ''}`}
+                  className={`dock-btn ${active ? 'active' : ''} ${wCd > 150 ? 'cooling' : ''}`}
                   style={{ '--accent': w.accent } as CSSProperties}
                   onClick={(e) => {
                     selectWeapon(w.id);
@@ -565,9 +575,10 @@ export default function App() {
                   </span>
                   <span className="dock-name">{w.short}</span>
                   {active && <span className="dock-cd" style={{ width: `${cdPct}%` }} />}
-                  {active && w.id === 'gauntlet' && !hud.ready && cdMs > 0 && (
+                  {active && !hud.ready && cdMs > 150 && (
                     <span className="dock-timer">{Math.ceil(cdMs / 1000)}s</span>
                   )}
+                  {wCd > 150 && <span className="dock-timer dock-timer-off">{Math.ceil(wCd / 1000)}s</span>}
                 </button>
               );
             })}

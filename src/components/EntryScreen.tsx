@@ -40,20 +40,20 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
 
   const controls: [string, string][] = touch
     ? [
-        ['Left pad', 'Move around the yard'],
+        ['Left pad', 'Move around the open arena'],
         ['Tap rival / FIRE', 'Attack (tap the yard to aim)'],
         ['Hold FIRE', 'Charge Mjolnir or unibeam'],
-        ['Drag yard', 'Look around'],
         ['Hold BLOCK', 'Guard with the shield'],
-        ['Dock / NEXT', 'Switch weapon'],
+        ['Dock / NEXT', 'Swap weapon (short pause)'],
+        ['Lightning', 'Walk over it to cut cooldowns'],
       ]
     : [
-        ['W A S D', 'Move around the yard'],
+        ['W A S D', 'Move around the open arena'],
         ['Click', 'Attack at the cursor'],
         ['Hold click / Space', 'Charge Mjolnir or unibeam'],
-        ['Drag', 'Look around'],
+        ['1–6 / Q E / Right-click', 'Swap weapon (short pause)'],
         ['Hold F', 'Shield block stance'],
-        ['1–6 / Q E / Right-click', 'Switch weapon'],
+        ['Drag', 'Look around · map on the right'],
       ];
 
   const submit = (e: FormEvent): void => {
@@ -76,7 +76,7 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
           <h1 className="entry-title">
             Armory <em>Yard</em>
           </h1>
-          <p className="entry-tagline">Six legendary weapons. One shared yard. The last hit takes the kill.</p>
+          <p className="entry-tagline">All six legendary weapons, all yours. One big open arena with bots. The last hit takes the kill.</p>
         </header>
 
         <div className="entry-grid">
@@ -103,7 +103,7 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
               {showNameError ? nameError : '2–14 characters. It floats above your fighter.'}
             </div>
 
-            <div className="field-label weapon-label">Choose your weapon</div>
+            <div className="field-label weapon-label">Choose your first weapon</div>
             <div className="weapon-grid" role="radiogroup" aria-label="Weapon">
               {WEAPONS.map((w) => {
                 const selected = w.id === weapon;
@@ -156,7 +156,7 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
               <span className="room-chip">
                 <span className="live-dot" /> {roomLabel(room)}
               </span>
-              <span className="room-note">Up to 12 fighters · 3s respawn</span>
+              <span className="room-note">Bots fill the arena · 3s respawn</span>
               <button type="button" className="share-btn" onClick={onShare}>
                 <ShareIcon /> Share link
               </button>
@@ -175,11 +175,13 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
             </ul>
             <div className="info-tip">
               <strong>Kill rule:</strong> the weapon that lands the last hit gets the kill. Fall, and you respawn in 3
-              seconds. Pick a new weapon from the dock any time.
+              seconds. You carry all six weapons: swap mid-fight from the dock (keys 1–6), but each swap has a short
+              pause and every weapon keeps its own cooldown.
             </div>
             <div className="info-tip">
-              <strong>Yard tips:</strong> hold Mjolnir or Repulsor to charge a heavy hit. The Infinity Gauntlet only
-              hits rivals close to you. Sling Ring portals land after a short delay, so aim where they are going.
+              <strong>Bots and pickups:</strong> AI fighters join any room with fewer than six fighters, so you always
+              have someone to fight. Walk over the floating gold lightning to cut every cooldown by 2.6 seconds. Follow
+              the minimap: gold spires in the north, amber ruins east, violet pit west, orange portal south.
             </div>
           </aside>
         </div>
