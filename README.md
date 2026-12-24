@@ -6,11 +6,9 @@ Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Every 
 
 ## Play now
 
-**Temporary public link:** https://e383c19f141fb314-15-204-103-97.serveousercontent.com/
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/mohammadHarrisBin/marvel-weapons-io)
 
-- The first visit shows a Serveo safety screen. Tap **Continue to Site** once and the game loads over HTTPS + `wss://`.
-- This link runs through a tunnel from the current cloud workspace, so it stops when that workspace stops. It is a live demo, not permanent hosting. For a permanent URL, deploy with the Render blueprint below (takes about 2 minutes and needs your own free Render account).
-- On the tunnel, the warning redirect drops a `?room=` value, so custom room links land in Yard 01 (the main room). Room links work normally on a direct deploy.
+The public live URL is not up yet. This repo is ready for Render: click the button above, sign in with GitHub, and apply the blueprint in [`render.yaml`](render.yaml). Render then gives you a permanent `https://<name>.onrender.com` URL with HTTPS and WebSockets (`wss://<name>.onrender.com/ws`). The free plan sleeps after 15 minutes without visitors, so the first load can take 30 to 60 seconds.
 
 ## Screenshots
 
@@ -104,9 +102,9 @@ It checks joining, room isolation, seeing each other, server-authoritative movem
 
 ### Render (recommended, free plan)
 
-1. Push this repo to GitHub.
-2. In the Render dashboard choose **New → Blueprint**, pick the repo, and apply [`render.yaml`](render.yaml).
-3. Render runs `npm ci && npm run build` and `npm start`, checks `/health`, and gives you a public `https://…onrender.com` URL with WebSocket support.
+1. Open the [Render Blueprint page](https://render.com/deploy?repo=https://github.com/mohammadHarrisBin/marvel-weapons-io) and sign in with GitHub (the repo is already public).
+2. Allow Render to see `mohammadHarrisBin/marvel-weapons-io`, then click **Apply** to use [`render.yaml`](render.yaml).
+3. Render runs `npm ci && npm run build` and `npm start`, checks `/health`, and gives you a public `https://<name>.onrender.com` URL with WebSocket support.
 
 The free plan sleeps after 15 minutes without visitors, so the first load can take 30 to 60 seconds.
 
