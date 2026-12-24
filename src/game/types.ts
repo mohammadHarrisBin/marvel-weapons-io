@@ -3,7 +3,7 @@ import balance from '../../shared/balance.json';
 export type WeaponId = 'rings' | 'mjolnir' | 'shield' | 'repulsor' | 'gauntlet' | 'sling';
 
 export type FlashKind = 'snap' | 'thunder' | 'beam' | 'hurt' | 'death';
-export type PopupKind = 'score' | 'kill' | 'combo' | 'info' | 'damage';
+export type PopupKind = 'score' | 'kill' | 'combo' | 'info' | 'damage' | 'taken' | 'streak';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -13,6 +13,7 @@ export interface WeaponDef {
   role: string;
   hint: string;
   touchHint: string;
+  desc: string;
   actionLabel: string;
   cooldownMs: number;
   accent: string;
@@ -27,6 +28,7 @@ export const WEAPONS: WeaponDef[] = [
     role: 'Ring barrage',
     hint: 'Click to launch ten rings. Drag to aim.',
     touchHint: 'Tap a rival to launch all ten rings.',
+    desc: 'Ten homing rings in a forward cone. Fast and flashy.',
     actionLabel: 'BLAST',
     cooldownMs: balance.weapons.rings.cooldownMs,
     accent: '#ffb52e',
@@ -39,6 +41,7 @@ export const WEAPONS: WeaponDef[] = [
     role: 'Storm hammer',
     hint: 'Click to throw. Hold to charge a lightning strike.',
     touchHint: 'Tap to throw. Hold to charge lightning.',
+    desc: 'Throw the hammer, or hold to call lightning.',
     actionLabel: 'THROW',
     cooldownMs: balance.weapons.mjolnir.cooldownMs,
     accent: '#70d6ff',
@@ -51,6 +54,7 @@ export const WEAPONS: WeaponDef[] = [
     role: 'Ricochet disc',
     hint: 'Click to throw between rivals. Hold F to block.',
     touchHint: 'Tap to throw. Hold BLOCK to guard.',
+    desc: 'Ricochet throw between rivals. Hold to block.',
     actionLabel: 'THROW',
     cooldownMs: balance.weapons.shield.cooldownMs,
     accent: '#5da9ff',
@@ -63,6 +67,7 @@ export const WEAPONS: WeaponDef[] = [
     role: 'Palm cannon',
     hint: 'Click for palm blasts. Hold to charge the unibeam.',
     touchHint: 'Tap to fire. Hold to charge the unibeam.',
+    desc: 'Rapid palm blasts. Hold to charge the unibeam.',
     actionLabel: 'FIRE',
     cooldownMs: balance.weapons.repulsor.palmCooldownMs,
     accent: '#58e6ff',
@@ -75,6 +80,7 @@ export const WEAPONS: WeaponDef[] = [
     role: 'Close-range snap',
     hint: 'Snap: heavy damage to rivals up close. Long cooldown.',
     touchHint: 'Snap: heavy damage up close. Long cooldown.',
+    desc: 'Close-range snap with huge damage. Long cooldown.',
     actionLabel: 'SNAP',
     cooldownMs: balance.weapons.gauntlet.cooldownMs,
     accent: '#c58bff',
@@ -87,6 +93,7 @@ export const WEAPONS: WeaponDef[] = [
     role: 'Portal strike',
     hint: 'Open a portal. A fireball lands there after a short delay.',
     touchHint: 'Tap to open a portal. A fireball lands after a delay.',
+    desc: 'Open a portal. A fireball lands there a moment later.',
     actionLabel: 'CAST',
     cooldownMs: balance.weapons.sling.cooldownMs,
     accent: '#ff8a3a',

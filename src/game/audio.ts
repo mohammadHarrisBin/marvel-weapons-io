@@ -423,6 +423,35 @@ export class AudioSynth {
     this.noise({ dur: 0.34, gain: 0.06, type: 'highpass', freq: 2600, endFreq: 6200 });
   }
 
+
+  // ---------- Feedback: kills, streaks, respawn ----------
+  killConfirm(streak = 1): void {
+    const lift = Math.min(streak - 1, 5);
+    this.noise({ dur: 0.05, gain: 0.24, type: 'highpass', freq: 2600 });
+    this.tone({ freq: 150, endFreq: 52, type: 'sine', dur: 0.3, gain: 0.34 });
+    [523.25, 659.25, 783.99].forEach((n, i) => {
+      const f = n * Math.pow(2, lift / 12);
+      this.tone({ freq: f, endFreq: f * 1.5, type: 'triangle', dur: 0.24, gain: 0.11, delay: 0.03 + i * 0.055, send: 0.45 });
+      this.tone({ freq: f * 2, type: 'sine', dur: 0.16, gain: 0.04, delay: 0.04 + i * 0.055, send: 0.3 });
+    });
+    if (lift > 0) {
+      this.noise({ dur: 0.3, gain: 0.07, type: 'highpass', freq: 3200, delay: 0.12, send: 0.4 });
+      this.tone({ freq: 1046.5 * Math.pow(2, lift / 12), endFreq: 1568, type: 'triangle', dur: 0.34, gain: 0.09, delay: 0.2, send: 0.5 });
+    }
+  }
+
+  ready(): void {
+    this.tone({ freq: 440, endFreq: 660, type: 'triangle', dur: 0.16, gain: 0.1, send: 0.3 });
+    this.tone({ freq: 660, endFreq: 880, type: 'triangle', dur: 0.22, gain: 0.09, delay: 0.11, send: 0.35 });
+    this.noise({ dur: 0.3, gain: 0.05, type: 'highpass', freq: 2400, endFreq: 5200, delay: 0.05 });
+  }
+
+  death(): void {
+    this.tone({ freq: 220, endFreq: 46, type: 'sawtooth', dur: 0.7, gain: 0.28, filterType: 'lowpass', filterFreq: 900, filterEnd: 160, send: 0.3 });
+    this.tone({ freq: 82, endFreq: 32, type: 'sine', dur: 0.7, gain: 0.36 });
+    this.noise({ dur: 0.5, gain: 0.22, type: 'lowpass', freq: 1200, endFreq: 140, send: 0.35 });
+  }
+
   dummySpawn(): void {
     this.tone({ freq: 520, endFreq: 780, type: 'sine', dur: 0.26, gain: 0.045, send: 0.35 });
     this.tone({ freq: 780, endFreq: 1040, type: 'sine', dur: 0.2, gain: 0.03, delay: 0.06, send: 0.35 });

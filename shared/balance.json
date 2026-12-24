@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "arena": { "xMin": -76.0, "xMax": 76.0, "zMin": -76.0, "zMax": 76.0 },
   "obstacles": [
     { "x": 0, "z": 0, "w": 2.6, "d": 2.6, "h": 4.4, "kind": "forge" },
@@ -115,14 +115,14 @@
     "moveFactor": 0.88,
     "cooldownFactor": 1.3,
     "damageFactor": 0.85,
-    "aimJitter": 1.15,
-    "reactionMs": 420,
-    "attackGapMs": 320,
+    "aimJitter": 1.25,
+    "reactionMs": 500,
+    "attackGapMs": 480,
     "blockHp": 55
   },
   "weapons": {
     "rings": {
-      "cooldownMs": 1200,
+      "cooldownMs": 1400,
       "rings": 10,
       "ringDamage": 6,
       "range": 16,
@@ -130,7 +130,7 @@
       "aimRadius": 2.8
     },
     "mjolnir": {
-      "cooldownMs": 1700,
+      "cooldownMs": 1900,
       "throwDamage": 38,
       "range": 16,
       "aimRadius": 2.6,
@@ -141,7 +141,7 @@
       "lightningScale": 25
     },
     "shield": {
-      "cooldownMs": 1300,
+      "cooldownMs": 1500,
       "damage": 26,
       "bounces": 3,
       "range": 16,
@@ -152,25 +152,25 @@
       "blockSlow": 0.55
     },
     "repulsor": {
-      "palmCooldownMs": 320,
+      "palmCooldownMs": 380,
       "palmDamage": 14,
       "palmRange": 20,
       "palmAimRadius": 2.4,
       "palmConeCos": 0.8,
       "heavyThreshold": 0.3,
-      "beamCooldownMs": 2800,
+      "beamCooldownMs": 3200,
       "beamBase": 34,
       "beamScale": 14,
       "beamRadius": 1.15,
       "beamRange": 20
     },
     "gauntlet": {
-      "cooldownMs": 10000,
+      "cooldownMs": 12000,
       "radius": 5.5,
       "damage": 60
     },
     "sling": {
-      "cooldownMs": 2200,
+      "cooldownMs": 2600,
       "castRange": 16,
       "delayMs": 550,
       "radius": 3.0,

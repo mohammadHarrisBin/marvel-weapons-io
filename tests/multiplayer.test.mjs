@@ -292,7 +292,7 @@ function layoutChecks() {
   // Arena is big and the middle is open for fights.
   const side = ARENA.xMax - ARENA.xMin;
   assert.ok(side >= 150, `arena should be at least 150 units wide, got ${side}`);
-  assert.equal(balance.version, 4);
+  assert.equal(balance.version, 5);
   assert.ok(PLAYER_R <= 0.45, `player collision radius should be small, got ${PLAYER_R}`);
   for (let ring = 4; ring <= 8; ring += 1) {
     for (let i = 0; i < 24; i++) {

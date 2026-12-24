@@ -367,8 +367,15 @@ export class Arena {
     for (const v of room.players.values()) {
       if (v === p || !v.alive) continue;
       const d = dist2(p.x, p.z, v.x, v.z);
+      // Spread bots across targets: a victim already chased by another bot is less attractive,
+      // so a solo player is not swarmed by the whole yard at once.
+      let pressure = 0;
+      for (const o of room.players.values()) {
+        if (o !== p && o.isBot && o.bot && o.bot.targetId === v.id) pressure++;
+      }
       // humans are the preferred prey; bots fight bots only when nobody else is near
-      const score = d * (v.isBot ? 1.6 : 1) + (v.spawnProtectUntil > now ? 6 : 0);
+      const score =
+        d * (v.isBot ? 1.6 : 1) + (v.spawnProtectUntil > now ? 6 : 0) + pressure * (v.isBot ? 2.5 : 8);
       if (score < bestScore) {
         bestScore = score;
         best = v;
@@ -895,6 +902,20 @@ export class Arena {
     victim.lastHurtAt = now;
     attacker.score += dmg;
     const killed = victim.hp <= 0;
+    // Small knockback so hits have weight: push the victim away from the attacker,
+    // more for heavy weapons, and slide along walls so nobody is pushed into props.
+    if (!killed) {
+      const kb = weaponId === 'mjolnir' || weaponId === 'gauntlet' || weaponId === 'sling' ? 0.62 : weaponId === 'rings' ? 0.16 : 0.36;
+      const dx = victim.x - attacker.x;
+      const dz = victim.z - attacker.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.05) {
+        const pos = { x: victim.x + (dx / len) * kb, z: victim.z + (dz / len) * kb };
+        slide(pos, PLAYER_R);
+        victim.x = pos.x;
+        victim.z = pos.z;
+      }
+    }
     const hit = { id: victim.id, dmg, killed, x: round2(victim.x), z: round2(victim.z) };
     if (killed) this.killPlayer(room, attacker, victim, weaponId);
     return hit;

@@ -25,6 +25,7 @@ import {
   createRepulsor,
   createShield,
   createSlingRing,
+  paletteForId,
 } from './props';
 import { Yard, buildYard } from './yard';
 import {
@@ -428,6 +429,8 @@ export class ArenaClient {
   private width = 1;
   private height = 1;
   private shake = 0;
+  private killChain = 0;
+  private killChainAt = -99;
 
   // Aiming + input
   private raycaster = new THREE.Raycaster();
@@ -788,6 +791,8 @@ export class ArenaClient {
     this.knownInfo.clear();
     this.predictor.reset(0, 0);
     this.shake = 0;
+    this.killChain = 0;
+    this.killChainAt = -99;
     this.blockT = 0;
     this.protected = false;
     this.localAlive = true;
@@ -896,6 +901,10 @@ export class ArenaClient {
           this.playerPos.set(np.x, 0, np.z);
           this.predictor.reset(np.x, np.z);
           this.spawnFx(np.x, np.z, np.weapon, !isNew);
+          if (!isNew && !wasAlive) {
+            this.popupAt(new THREE.Vector3(np.x, 2.9, np.z), 'READY', 'info', 'SPAWN SHIELD 2s');
+            this.audio.ready();
+          }
         } else if (isNew) {
           this.playerPos.set(np.x, 0, np.z);
           this.predictor.reset(np.x, np.z);
@@ -1003,7 +1012,15 @@ export class ArenaClient {
     const c = new THREE.Vector3(k.x, 1.5, k.z);
     const accent = WEAPON_BY_ID[k.weapon]?.accent ?? '#ffcf7a';
     this.spawnCleanupDust(c, accent);
-    if (k.killer.id === this.myId) this.audio.uiClick();
+    if (k.killer.id === this.myId) {
+      this.killChain = this.elapsed - this.killChainAt < 6 ? this.killChain + 1 : 1;
+      this.killChainAt = this.elapsed;
+      this.audio.killConfirm(this.killChain);
+      if (this.killChain >= 2) {
+        const names = ['DOUBLE KILL', 'TRIPLE THREAT', 'RAMPAGE', 'UNSTOPPABLE', 'LEGENDARY'];
+        this.popupAt(new THREE.Vector3(k.x, 2.3, k.z), names[Math.min(names.length - 1, this.killChain - 2)], 'streak', `${this.killChain} kill streak`);
+      }
+    }
   }
 
   private spawnCleanupDust(c: THREE.Vector3, accent: string): void {
@@ -1317,7 +1334,7 @@ export class ArenaClient {
 
   private createActor(np: NetPlayer, isLocal: boolean): Actor {
     const scene = this.scene;
-    const model = createPlayerModel();
+    const model = createPlayerModel(paletteForId(np.id));
     const root = model.root;
     root.position.set(np.x, 0, np.z);
     root.rotation.y = np.facing;
@@ -1434,8 +1451,8 @@ export class ArenaClient {
       toneMapped: false,
     });
     const tag = new THREE.Sprite(tagMat);
-    tag.position.set(0, 3.32, 0);
-    tag.scale.set(3.9, 1.06, 1);
+    tag.position.set(0, 3.18, 0);
+    tag.scale.set(3.35, 0.91, 1);
     tag.renderOrder = 30;
     root.add(tag);
 
@@ -1832,6 +1849,14 @@ export class ArenaClient {
     p.body.rotation.x = -clamp(actor.tilt, -0.85, 0.85) * 0.65;
     p.legL.rotation.x = Math.sin(actor.walkPhase) * 0.6 * actor.moveAmt;
     p.legR.rotation.x = -Math.sin(actor.walkPhase) * 0.6 * actor.moveAmt;
+    // Cape sway: lifts while running so the silhouette feels alive
+    const capeSwing = 0.1 + Math.abs(Math.sin(actor.walkPhase)) * 0.2 * actor.moveAmt + 0.045 * Math.sin(this.elapsed * 2.2 + actor.walkPhase * 0.2);
+    p.capeL.rotation.x = capeSwing;
+    p.capeR.rotation.x = capeSwing * 0.92;
+    p.capeTrimL.position.y = -0.72 - Math.sin(capeSwing) * 0.44;
+    p.capeTrimR.position.y = -0.72 - Math.sin(capeSwing) * 0.4;
+    p.capeTrimL.position.z = -0.345 - 0.44 * (1 - Math.cos(capeSwing));
+    p.capeTrimR.position.z = -0.345 - 0.4 * (1 - Math.cos(capeSwing));
 
     this.updateActorWeaponIdle(actor, dt, charging, charge, chargeKind, blocking);
     this.updateNameTag(actor);
@@ -1904,8 +1929,19 @@ export class ArenaClient {
     });
 
     actor.sling.group.rotation.z += dt * 2.4;
+    actor.sling.sparks.children.forEach((sp, i) => {
+      const a = this.elapsed * 4.2 + (i * Math.PI * 2) / 3;
+      sp.position.set(Math.cos(a) * 0.25, Math.sin(a) * 0.25, 0.07 + 0.05 * Math.sin(a * 2));
+    });
     actor.sling.ringMat.emissiveIntensity = 1.8 + 0.45 * Math.sin(this.elapsed * 5.5) + (actor.weapon === 'sling' ? actor.attackPulse * 2.5 : 0);
     (actor.sling.glow.material as THREE.SpriteMaterial).opacity = 0.55 + 0.15 * Math.sin(this.elapsed * 6);
+
+    // Ten Rings: both palms glow while the rings are equipped
+    const ringAmt = actor.weapon === 'rings' && actor.alive ? 0.72 + 0.22 * Math.sin(this.elapsed * 5 + actor.walkPhase) + actor.attackPulse * 0.45 : 0;
+    for (const pg of [p.palmGlowL, p.palmGlowR]) {
+      (pg.material as THREE.SpriteMaterial).opacity = ringAmt;
+      pg.scale.setScalar(0.42 + actor.attackPulse * 0.55);
+    }
 
     const handGlow = actor.handHammerGlow.material as THREE.SpriteMaterial;
     const chargeM = charging && chargeKind === 'mjolnir' ? charge : 0;
@@ -3165,8 +3201,9 @@ export class ArenaClient {
         if (g.killed) this.popupAt(c, '+100', 'score', 'ELIMINATED');
         else this.popupAt(c, `-${g.dmg}`, 'damage');
       } else if (isMe) {
-        this.popupAt(c, `-${g.dmg}`, 'kill');
+        this.popupAt(c, `-${g.dmg}`, 'taken');
       }
+      if (byMe && g.killed) this.shake = Math.min(1.4, this.shake + 0.5);
       if (byMe && k !== 'snap' && k !== 'portalBoom') {
         if (g.killed) this.audio.hammerImpact();
         else if (k === 'shield') this.audio.shieldHit();
@@ -3180,9 +3217,10 @@ export class ArenaClient {
           this.cancelCharging();
           this.localBlocking = false;
           this.pressing = false;
+          this.killChain = 0;
           for (const w of WEAPON_IDS) this.optimisticUntil[w] = 0;
           this.audio.stopBlock(true);
-          this.audio.hammerImpact();
+          this.audio.death();
           this.cb.onFlash('death');
         } else {
           this.audio.repulsorHit();
@@ -3715,7 +3753,7 @@ export class ArenaClient {
         this.glowFx(p.pos, '#ffd36a', 0.5, 1.6, 0.18, 0.6);
         done = true;
       }
-      if (!done && (p.life <= 0 || p.pos.y < 0.08 || Math.abs(p.pos.x) > 9.6 || p.pos.z < A.zMin - 3 || p.pos.z > A.zMax + 3)) {
+      if (!done && (p.life <= 0 || p.pos.y < 0.08 || p.pos.x < A.xMin - 3 || p.pos.x > A.xMax + 3 || p.pos.z < A.zMin - 3 || p.pos.z > A.zMax + 3)) {
         done = true;
       }
       if (done) {

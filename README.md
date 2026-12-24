@@ -16,13 +16,17 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 
 ## Screenshots
 
-| Join screen | Open arena: bots, pickups, minimap, 1v1 |
+| Join screen (desktop) | Join screen (phone) |
 | --- | --- |
-| ![Join screen](docs/screenshots/entry-desktop.png) | ![Open arena with bots, lightning pickups and minimap](docs/screenshots/arena-live.png) |
+| ![Join screen with weapon art cards](docs/screenshots/entry-desktop.png) | ![Phone join screen](docs/screenshots/entry-phone.png) |
 
-| Phone: open arena | Phone: shield, BLOCK and respawn |
+| Phone: open arena | Phone: fight with Mjolnir |
 | --- | --- |
-| ![Phone with minimap and six-weapon dock](docs/screenshots/arena-phone.png) | ![Phone combat with shield and BLOCK](docs/screenshots/arena-phone-shield.png) |
+| ![Phone HUD: health, minimap, ranks and six-weapon dock](docs/screenshots/arena-phone.png) | ![Phone combat: hammer throw and cooldown timer](docs/screenshots/arena-phone-fight.png) |
+
+| Open arena (desktop) | Landscape phone |
+| --- | --- |
+| ![Forge plaza, floating Asgard rock and gold beams](docs/screenshots/arena-live.png) | ![Landscape phone controls beside the dock](docs/screenshots/arena-landscape.png) |
 
 ## What is in the game
 
@@ -40,7 +44,8 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 - **Rooms and sharing.** The default room is Yard 01. `?room=your-room` opens a private room name, and the **Share** button sends the link via the native share sheet, clipboard or a copy prompt. Up to 12 humans per room plus bots.
 - **Kill feed and scoreboard.** The live leaderboard sorts by kills, then score. Score is damage dealt plus 100 per kill. Kill credit always goes to the weapon that landed the last hit.
 - **Respawn.** Fall and you respawn after 3 seconds with 2 seconds of spawn protection. Attacking removes your protection.
-- **Phone first.** The left pad moves, drag the yard to look, tap the yard or a rival to aim and attack, and use the round action button (tap or hold to charge). **NEXT**, **BLOCK** and the bottom dock switch or guard, and the minimap and ranks sit in the top-right corner. Ping and fighter count stay visible at the top. Desktop uses WASD, mouse and keyboard.
+- **Clean, de-crammed HUD.** One font family and one palette (deep navy with gold, teal and violet accents) across the game. On a phone the screen keeps only what you need: a small health + weapon card, the minimap, a collapsible ranks panel, a thin fading kill feed, and the six-weapon dock. The weapon info panel folds into the dock on small screens, and the action button shows the cooldown time. All controls are at least 44 px, safe-area insets are respected, and the layout is checked at 360 x 640, 390 x 844, a landscape phone and desktop with no overlap or sideways scroll.
+- **Phone first.** The left pad moves, drag the yard to look, tap the yard or a rival to aim and attack, and use the round action button (tap or hold to charge). **NEXT**, **BLOCK** and the bottom dock switch or guard. Sound, copy-link and a compact controls reminder sit under the ranks panel. Desktop uses WASD, mouse and keyboard.
 - **No accounts, no payments, no database.** One process serves the client and WebSocket endpoint.
 
 ## The arena
@@ -49,13 +54,13 @@ Stand at the centre and look around: every zone has its own colour and silhouett
 
 | Zone | Where | Landmark | Palette |
 | --- | --- | --- | --- |
-| The Forge | Centre (0, 0) | Glowing forge on a wide gold ringed plaza, four fire pillars | Gold / ember orange |
-| Asgard Spire | North (0, -58) | 17-unit spire with a cyan crystal crown, gate walls with a 12-unit opening and pillars | Cyan |
-| Xandar Ruins | East (56, 0) | Broken towers, long walls with a 28-unit gap and crystal clusters | Amber |
-| Vibranium Pit | West (-56, 0) | Obelisk, ruined blocks and violet crystals | Violet |
-| Portal Bazaar | South (0, 58) | Orange crystal monolith, twin walls and market crates | Orange |
+| The Forge | Centre (0, 0) | Glowing anvil on an ember bed, lava veins across the gold ringed plaza, four fire pillars | Gold / ember orange |
+| Asgard Spire | North (0, -58) | 17-unit spire with a cyan crown, a floating rock above it, four gold light beams and standing stones | Cyan / gold |
+| Xandar Ruins | East (56, 0) | Ring of broken columns, fallen column drums, amber crystal clusters, long walls with a 28-unit gap | Amber |
+| Vibranium Pit | West (-56, 0) | Purple crystal clusters, drifting violet mist and a slow rune ring | Violet |
+| Portal Bazaar | South (0, 58) | Glowing ring arch, strands of hanging orange lanterns, striped market awnings and walls | Orange |
 
-Boundary walls with corner beacon towers enclose the yard. Light dusk fog hides the far edge, shadows are off and geometry is simple primitives, so the bigger world stays cheap to draw on a phone. The sky is a lit dusk gradient, the ground is bright slate, and the lights are raised for outdoor phone screens.
+Boundary walls with corner beacon towers and swaying zone banners enclose the yard. Grass tufts, rubble piles and floating motes are decoration only: they never block. Every zone has its own landmark and colour, and the ground carries matching emblems. Surfaces use small procedural canvas textures (ashlar stone with grime and cracks, brushed metal, iron, wood, cloth banners, runes) generated in code, with soft fake contact shadows under units and props, so the yard has detail while shadow maps stay off. A warm key light, cool rim light and lit sky gradient match the fog colour, so the yard reads clearly outdoors on a phone.
 
 The collision boxes and line-of-sight rules for every wall, pillar, ruin, crate, crystal and spire live in [`shared/balance.json`](shared/balance.json), so the server, the client prediction and the minimap all agree. The slide, push-out and unstuck maths live in [`shared/world.mjs`](shared/world.mjs) and are imported by the server, the browser client and the tests. Prediction and reconciliation live in [`shared/netcode.mjs`](shared/netcode.mjs).
 
@@ -90,16 +95,16 @@ All numbers live in [`shared/balance.json`](shared/balance.json) and are used by
 
 | Weapon | Attack | Cooldown | Key PvP numbers |
 | --- | --- | --- | --- |
-| Ten Rings | Ring barrage in a forward cone | 1.2 s | 10 rings × 6 damage, range 16, cone 0.86 |
-| Mjolnir | Throw hammer; hold to charge a lightning strike | 1.7 s | 38 throw damage; charged lightning 25 + 25 × charge, radius 3.2 |
-| Captain's Shield | Ricochet disc that chains to up to 3 targets; hold to block | 1.3 s | 26 damage per target, chain range 12, block cuts damage 70% and slows movement to 55% |
-| Repulsor | Palm blasts; hold to charge the unibeam | 0.32 s palm / 2.8 s beam | 14 palm damage; beam 34 + 14 × charge, radius 1.15, range 20 |
-| Infinity Gauntlet | Close-range snap | 10 s | 60 damage in radius 5.5 around the caster |
-| Sling Ring | Portal strike at a target point | 2.2 s | 42 damage, radius 3, lands 550 ms after cast, cast range 16 |
+| Ten Rings | Ring barrage in a forward cone | 1.4 s | 10 rings × 6 damage, range 16, cone 0.86 |
+| Mjolnir | Throw hammer; hold to charge a lightning strike | 1.9 s | 38 throw damage; charged lightning 25 + 25 × charge, radius 3.2 |
+| Captain's Shield | Ricochet disc that chains to up to 3 targets; hold to block | 1.5 s | 26 damage per target, chain range 12, block cuts damage 70% and slows movement to 55% |
+| Repulsor | Palm blasts; hold to charge the unibeam | 0.38 s palm / 3.2 s beam | 14 palm damage; beam 34 + 14 × charge, radius 1.15, range 20 |
+| Infinity Gauntlet | Close-range snap | 12 s | 60 damage in radius 5.5 around the caster |
+| Sling Ring | Portal strike at a target point | 2.6 s | 42 damage, radius 3, lands 550 ms after cast, cast range 16 |
 
-Arena rules: 100 HP, move speed 5.6, player collision radius 0.42, swap pause 0.48 s, respawn 3 s, spawn protection 2 s, kill bonus 100. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
+Arena rules: 100 HP, move speed 5.6, player collision radius 0.42, swap pause 0.48 s, respawn 3 s, spawn protection 2 s, kill bonus 100. Hits push the victim back a little (more for heavy weapons), and cooldowns were lengthened in round 5 so a fight lasts a few seconds instead of one shot. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
 
-Bots use the same weapons and rules with small handicaps: 0.85 × damage, 1.3 × cooldown, 0.88 × speed and a random aim spread of about 1 unit. Shield bots guard for a moment when they are hurt at low health.
+Bots use the same weapons and rules with small handicaps: 0.85 × damage, 1.3 × cooldown, 0.88 × speed and a random aim spread of about 1 unit. Shield bots guard for a moment when they are hurt at low health. Bots prefer a target that no other bot is already chasing, so the whole yard does not swarm one player. Spawn points are picked as far as possible from living fighters, so respawns land away from a fight.
 
 Pickups: 14 on the map at once, 12 s respawn, each one cuts 2.6 s from every weapon cooldown. Only human players collect them.
 
@@ -166,15 +171,16 @@ shared/
   world.mjs             Sliding collision, push-out, unstuck rule and line of sight (server + client + tests)
   netcode.mjs           Local movement prediction and eased server reconciliation
 src/
-  App.tsx               Join flow, HUD, leaderboard, kill feed, dock, touch controls
+  App.tsx               Join flow, de-crammed HUD, collapsible ranks, kill feed, dock, touch controls
   components/
-    EntryScreen.tsx     Name entry, first weapon picker, room/share row, controls help
+    EntryScreen.tsx     Name entry, weapon art cards, Play button, copy link, sound, how-to-play toggle
     Minimap.tsx         Live SVG navigation map (arena, blips, pickups)
-    Icons.tsx           Inline SVG weapon icons
+    Icons.tsx           Inline SVG weapon icons, preview art and UI icons
   game/
     MultiplayerGame.ts  WebSocket client, prediction, camera, pickups, input, weapon FX
-    props.ts            Fighter, weapon and prop models made from primitives
-    yard.ts             Open arena scene: zones, landmarks, obstacles, lights, fog
+    props.ts            Fighter (per-player colours, cape, armour), weapon and prop models
+    textures.ts         Procedural canvas textures: stone, grime, metal, wood, banners, shadows
+    yard.ts             Open arena scene: zones, landmarks, decor, obstacles, lights, fog, sky
     fx.ts               Particle pools, glow sprite and beam helpers
     audio.ts            Synthesized sound effects
     types.ts            Shared client types and weapon metadata
@@ -194,7 +200,16 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 - **Bots on the server.** Each room keeps its fighter count near six. Bots pick a target, steer toward their weapon's preferred range with strafing and obstacle detours, respect line of sight, fire with an aim spread and a reaction delay, swap weapons through the same swap-delay path as humans, and respawn after 3 seconds.
 - **Shared world and balance.** `shared/balance.json` is imported by the server, the client, the minimap and the tests, so the arena walls, damage numbers, ranges, cooldowns, bot handicaps and pickup values cannot drift apart.
 - **Weapon identity.** Each attack is resolved on the server with a weapon id. Damage events carry the attacker and weapon, and the killing blow assigns the kill and the 100-point bonus to that weapon.
-- **Rendering.** Three.js renders the arena, fighters, weapons, pickups, particles and beams with fog and no shadow maps. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.
+- **Rendering.** Three.js renders the arena, fighters, weapons, pickups, particles and beams with fog and no shadow maps. Materials use small procedural canvas textures plus soft contact-shadow planes, and glow is drawn with additive sprites. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.
+- **Hit feel.** Hits spark, flash the victim, show floating damage numbers (red when you are hit), push the target back and shake the camera a little on heavy blows. Kills show a score popup, a kill sound and named streaks (Double Kill, Triple Threat, Rampage, Unstoppable, Legendary). A respawn shows a short READY popup with the spawn shield, and the death card names your killer and shows a quick tip.
+
+## Round 5: look and feel
+
+- De-crammed phone HUD: health + weapon card, minimap, collapsible ranks, thin fading kill feed, six-weapon dock, 44 px tap targets, safe areas and a dedicated landscape layout.
+- New entry screen: name, six weapon cards with preview art and a one-line description, a big Play button, copy link with feedback, sound toggle and a small "How to play" toggle.
+- Richer 3D: procedural stone, grime, metal, wood, banner and rune textures; warm key light, cool rim light and matching fog/sky; fake contact shadows; new fighters with six colour sets, gold pauldrons, helmet crest, cape, glowing palms and a walk cycle; more detailed hammer, shield, gauntlet, repulsor and sling ring.
+- Each zone has a signature landmark and decor (lava veins and anvil, floating rock and gold beams, broken columns, violet crystals and mist, lantern arch and awnings, swaying banners, grass and rubble).
+- Feel: knockback, hit flashes, damage numbers, streak names, ready popup, kill/death/ready sounds, sound toggle and copy-link feedback.
 
 ## Notes
 
