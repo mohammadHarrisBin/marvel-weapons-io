@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import balance from '../../shared/balance.json';
 import { makeGlowSprite } from './fx';
 
-const WORLD = 88; // ground plane size (world goes from -44 to 44)
-const EDGE = 39.8; // boundary wall position
-const ARENA_HALF = 38;
+const WORLD = 172; // ground plane size (world goes from -86 to 86)
+const EDGE = 79.8; // boundary wall position
+const ARENA_HALF = 76;
 
 function std(
   color: THREE.ColorRepresentation,
@@ -25,25 +25,25 @@ function makeGroundTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
   const pz = (z: number): number => ((z + WORLD / 2) / WORLD) * S;
   const u = (n: number): number => (n / WORLD) * S; // world units → pixels
 
-  // Base stone tiles
-  g.fillStyle = '#12151f';
+  // Base stone tiles: bright slate so the floor reads clearly on a phone outdoors
+  g.fillStyle = '#39415a';
   g.fillRect(0, 0, S, S);
-  const cells = 11;
+  const cells = 10;
   const step = S / cells;
   for (let row = 0; row < cells; row++) {
     for (let col = 0; col < cells; col++) {
-      const shade = 20 + Math.floor(Math.random() * 12);
-      g.fillStyle = `rgb(${shade + 2},${shade + 5},${shade + 14})`;
+      const shade = 64 + Math.floor(Math.random() * 22);
+      g.fillStyle = `rgb(${shade},${shade + 7},${shade + 24})`;
       const inset = 2;
       g.fillRect(col * step + inset, row * step + inset, step - inset * 2, step - inset * 2);
-      g.fillStyle = 'rgba(255,255,255,0.025)';
-      g.fillRect(col * step + inset, row * step + inset, step - inset * 2, 2);
+      g.fillStyle = 'rgba(255,255,255,0.08)';
+      g.fillRect(col * step + inset, row * step + inset, step - inset * 2, 3);
       for (let k = 0; k < 6; k++) {
-        g.fillStyle = `rgba(${Math.random() > 0.5 ? '255,255,255' : '0,0,0'},${0.025 + Math.random() * 0.04})`;
+        g.fillStyle = `rgba(${Math.random() > 0.5 ? '255,255,255' : '0,0,0'},${0.03 + Math.random() * 0.04})`;
         g.fillRect(
           col * step + Math.random() * step,
           row * step + Math.random() * step,
-          2 + Math.random() * 10,
+          2 + Math.random() * 14,
           1 + Math.random() * 3,
         );
       }
@@ -52,10 +52,10 @@ function makeGroundTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
 
   // Lanes from the center plaza to each zone pad
   const zones: { x: number; z: number; color: string; glow: string }[] = [
-    { x: 0, z: -28, color: 'rgba(110,214,255,', glow: '#70d6ff' }, // north: Asgard Spire
-    { x: 27, z: 0, color: 'rgba(255,181,46,', glow: '#ffb52e' }, // east: Xandar Ruins
-    { x: -27, z: 0, color: 'rgba(197,139,255,', glow: '#c58bff' }, // west: Vibranium Pit
-    { x: 0, z: 30, color: 'rgba(255,138,58,', glow: '#ff8a3a' }, // south: Portal Bazaar
+    { x: 0, z: -58, color: 'rgba(110,214,255,', glow: '#70d6ff' }, // north: Asgard Spire
+    { x: 56, z: 0, color: 'rgba(255,181,46,', glow: '#ffb52e' }, // east: Xandar Ruins
+    { x: -56, z: 0, color: 'rgba(197,139,255,', glow: '#c58bff' }, // west: Vibranium Pit
+    { x: 0, z: 58, color: 'rgba(255,138,58,', glow: '#ff8a3a' }, // south: Portal Bazaar
   ];
   for (const zone of zones) {
     const dx = zone.x;
@@ -63,11 +63,11 @@ function makeGroundTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
     const len = Math.hypot(dx, dz);
     const nx = -dz / len;
     const nz = dx / len;
-    const halfW = 2.4;
+    const halfW = 3.6;
     const stripGrad = g.createLinearGradient(px(nx * halfW), pz(nz * halfW), px(-nx * halfW), pz(-nz * halfW));
-    stripGrad.addColorStop(0, zone.color + '0.02)');
-    stripGrad.addColorStop(0.5, zone.color + '0.16)');
-    stripGrad.addColorStop(1, zone.color + '0.02)');
+    stripGrad.addColorStop(0, zone.color + '0.03)');
+    stripGrad.addColorStop(0.5, zone.color + '0.2)');
+    stripGrad.addColorStop(1, zone.color + '0.03)');
     g.fillStyle = stripGrad;
     g.beginPath();
     g.moveTo(px(nx * halfW), pz(nz * halfW));
@@ -78,13 +78,13 @@ function makeGroundTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
     g.fill();
 
     // Zone pad: tinted circle, rings and a distinctive emblem
-    const R = u(10.5);
+    const R = u(16);
     const cx = px(zone.x);
     const cz = pz(zone.z);
     const padGrad = g.createRadialGradient(cx, cz, R * 0.1, cx, cz, R);
-    padGrad.addColorStop(0, zone.color + '0.3)');
-    padGrad.addColorStop(0.65, zone.color + '0.14)');
-    padGrad.addColorStop(1, zone.color + '0.02)');
+    padGrad.addColorStop(0, zone.color + '0.42)');
+    padGrad.addColorStop(0.65, zone.color + '0.2)');
+    padGrad.addColorStop(1, zone.color + '0.03)');
     g.fillStyle = padGrad;
     g.beginPath();
     g.arc(cx, cz, R, 0, Math.PI * 2);
@@ -105,9 +105,9 @@ function makeGroundTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
     g.stroke();
     g.setLineDash([]);
 
-    g.strokeStyle = zone.color + '0.55)';
-    g.lineWidth = 4;
-    const e = u(4.2);
+    g.strokeStyle = zone.color + '0.8)';
+    g.lineWidth = 6;
+    const e = u(6.5);
     g.beginPath();
     if (zone.z < 0) {
       // north: upward chevron (Asgard)
@@ -140,46 +140,46 @@ function makeGroundTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
     g.stroke();
   }
 
-  // Center plaza (The Forge): gold rings and spokes
+  // Center plaza (The Forge): gold rings and spokes, sized for the open middle
   const cx = px(0);
   const cz = pz(0);
-  const ringGold = 'rgba(255,200,87,';
-  const ringGlow = g.createRadialGradient(cx, cz, u(1), cx, cz, u(10));
-  ringGlow.addColorStop(0, ringGold + '0.34)');
-  ringGlow.addColorStop(0.7, ringGold + '0.1)');
-  ringGlow.addColorStop(1, ringGold + '0.01)');
+  const ringGold = 'rgba(255,206,110,';
+  const ringGlow = g.createRadialGradient(cx, cz, u(1), cx, cz, u(19));
+  ringGlow.addColorStop(0, ringGold + '0.42)');
+  ringGlow.addColorStop(0.7, ringGold + '0.16)');
+  ringGlow.addColorStop(1, ringGold + '0.02)');
   g.fillStyle = ringGlow;
   g.beginPath();
-  g.arc(cx, cz, u(10), 0, Math.PI * 2);
+  g.arc(cx, cz, u(19), 0, Math.PI * 2);
   g.fill();
-  g.strokeStyle = ringGold + '0.75)';
-  g.lineWidth = 4;
+  g.strokeStyle = ringGold + '0.9)';
+  g.lineWidth = 6;
   g.beginPath();
-  g.arc(cx, cz, u(9.4), 0, Math.PI * 2);
+  g.arc(cx, cz, u(18), 0, Math.PI * 2);
   g.stroke();
-  g.lineWidth = 2;
-  g.strokeStyle = ringGold + '0.45)';
+  g.lineWidth = 3;
+  g.strokeStyle = ringGold + '0.6)';
   g.beginPath();
-  g.arc(cx, cz, u(8.2), 0, Math.PI * 2);
+  g.arc(cx, cz, u(15), 0, Math.PI * 2);
   g.stroke();
-  g.strokeStyle = ringGold + '0.3)';
-  g.lineWidth = 2;
+  g.strokeStyle = ringGold + '0.42)';
+  g.lineWidth = 3;
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     g.beginPath();
-    g.moveTo(cx + Math.cos(a) * u(2.2), cz + Math.sin(a) * u(2.2));
-    g.lineTo(cx + Math.cos(a) * u(9.2), cz + Math.sin(a) * u(9.2));
+    g.moveTo(cx + Math.cos(a) * u(3.2), cz + Math.sin(a) * u(3.2));
+    g.lineTo(cx + Math.cos(a) * u(17.4), cz + Math.sin(a) * u(17.4));
     g.stroke();
   }
-  g.strokeStyle = ringGold + '0.55)';
-  g.lineWidth = 3;
+  g.strokeStyle = ringGold + '0.7)';
+  g.lineWidth = 4;
   g.beginPath();
-  g.arc(cx, cz, u(2.4), 0, Math.PI * 2);
+  g.arc(cx, cz, u(3.4), 0, Math.PI * 2);
   g.stroke();
 
-  // Compass notch marks on the arena rim so the edge reads clearly
-  g.strokeStyle = 'rgba(160,186,255,0.16)';
-  g.lineWidth = 2;
+  // Arena rim line so the play area edge reads clearly
+  g.strokeStyle = 'rgba(180,202,255,0.4)';
+  g.lineWidth = 5;
   g.strokeRect(px(-ARENA_HALF), pz(-ARENA_HALF), u(ARENA_HALF * 2), u(ARENA_HALF * 2));
 
   const tex = new THREE.CanvasTexture(c);
@@ -194,13 +194,13 @@ function makeCrateTexture(): THREE.CanvasTexture {
   c.width = size;
   c.height = size;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#5d3d24';
+  g.fillStyle = '#96683f';
   g.fillRect(0, 0, size, size);
   for (let i = 0; i < 5; i++) {
-    g.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.13)' : 'rgba(255,220,160,0.06)';
+    g.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.13)' : 'rgba(255,220,160,0.12)';
     g.fillRect(0, i * (size / 5), size, 2);
   }
-  g.strokeStyle = '#2e1d10';
+  g.strokeStyle = '#4a301c';
   g.lineWidth = 10;
   g.strokeRect(0, 0, size, size);
   g.lineWidth = 6;
@@ -216,68 +216,88 @@ function makeCrateTexture(): THREE.CanvasTexture {
 }
 
 export interface Yard {
-  update: (t: number, dt: number) => void;
+  update: (t: number, dt: number, px?: number, pz?: number) => void;
 }
 
 /**
- * The open arena: an 76 x 76 unit courtyard with four landmark zones around a
- * central forge, plus walls, pillars, ruins, crates and crystals matching the
- * collision boxes in shared/balance.json. Built from simple shapes, no heavy
- * shadows, with fog hiding the far edge on phones.
+ * The open arena: a 152 x 152 unit courtyard with four landmark zones around a
+ * wide central forge plaza, plus walls, pillars, ruins, crates and crystals
+ * matching the collision boxes in shared/balance.json. Built from simple
+ * shapes, shadows off, with a light dusk haze hiding the far edge on phones.
+ * Lights and colours are kept bright so the yard reads clearly on a phone screen
+ * outdoors while the dusk mood stays.
  */
 export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isMobile: boolean): Yard {
-  scene.background = new THREE.Color('#060a15');
-  scene.fog = new THREE.FogExp2('#070b16', isMobile ? 0.016 : 0.0135);
+  scene.background = new THREE.Color('#2b3d66');
+  scene.fog = new THREE.FogExp2('#34497a', isMobile ? 0.0072 : 0.0062);
 
-  // ---------------- Lights (cheap: hemisphere + one directional, no shadows)
-  scene.add(new THREE.HemisphereLight('#6f8bd8', '#1c1310', 0.85));
-  const moonLight = new THREE.DirectionalLight('#a9c2ff', 2.0);
-  moonLight.position.set(-18, 30, 22);
+  // ---------------- Lights (cheap: ambient + hemisphere + key + fill, no shadows)
+  scene.add(new THREE.AmbientLight('#8ea4d6', 0.85));
+  scene.add(new THREE.HemisphereLight('#d6e4ff', '#6f6274', 1.7));
+  const moonLight = new THREE.DirectionalLight('#fff6e6', 3.0);
+  moonLight.position.set(-24, 42, 30);
   scene.add(moonLight);
-  const warmFill = new THREE.DirectionalLight('#ff9d5c', 0.38);
-  warmFill.position.set(20, 9, 24);
+  const warmFill = new THREE.DirectionalLight('#ffbe8a', 1.0);
+  warmFill.position.set(28, 14, -30);
   scene.add(warmFill);
 
-  // ---------------- Sky
+  // ---------------- Lit sky dome (soft dusk gradient) and moon
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(230, 20, 12),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        top: { value: new THREE.Color('#1f3766') },
+        mid: { value: new THREE.Color('#5a78b4') },
+        glow: { value: new THREE.Color('#f2b27a') },
+      },
+      vertexShader: 'varying vec3 vPos; void main(){ vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader:
+        'varying vec3 vPos; uniform vec3 top; uniform vec3 mid; uniform vec3 glow; void main(){ float h = normalize(vPos).y; vec3 c = mix(mid, top, smoothstep(0.0, 0.55, h)); c = mix(glow, c, smoothstep(-0.05, 0.22, h)); gl_FragColor = vec4(c, 1.0); }',
+    }),
+  );
+  scene.add(sky);
   const moon = new THREE.Mesh(
     new THREE.SphereGeometry(5.5, 20, 14),
-    new THREE.MeshBasicMaterial({ color: '#f2e2c2', fog: false }),
+    new THREE.MeshBasicMaterial({ color: '#fff3d6', fog: false }),
   );
-  moon.position.set(-48, 64, -120);
+  moon.position.set(-70, 88, -150);
   scene.add(moon);
-  const moonGlow = makeGlowSprite('#ffe6bd', 34, 0.4);
+  const moonGlow = makeGlowSprite('#ffe9c4', 44, 0.5);
   moonGlow.material.fog = false;
   moonGlow.position.copy(moon.position);
   scene.add(moonGlow);
 
   const starGeo = new THREE.BufferGeometry();
   const starPos: number[] = [];
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 200; i++) {
     const a = Math.random() * Math.PI * 2;
-    const el = 0.12 + Math.random() * 1.2;
-    const r = 140 + Math.random() * 40;
-    starPos.push(Math.cos(a) * Math.cos(el) * r, Math.sin(el) * r + 6, Math.sin(a) * Math.cos(el) * r - 20);
+    const el = 0.3 + Math.random() * 1.1;
+    const r = 190 + Math.random() * 30;
+    starPos.push(Math.cos(a) * Math.cos(el) * r, Math.sin(el) * r + 10, Math.sin(a) * Math.cos(el) * r - 20);
   }
   starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
   const stars = new THREE.Points(
     starGeo,
-    new THREE.PointsMaterial({ color: '#cfdcff', size: 0.8, transparent: true, opacity: 0.75, fog: false, sizeAttenuation: true }),
+    new THREE.PointsMaterial({ color: '#e8f0ff', size: 1.0, transparent: true, opacity: 0.6, fog: false, sizeAttenuation: true }),
   );
   scene.add(stars);
 
   // Distant ridge silhouettes around the arena
-  const ridgeMat = std('#0a1120', 1, 0, { flatShading: true });
+  const ridgeMat = std('#3a4d7c', 1, 0, { flatShading: true });
   const ridgeData: [number, number, number, number][] = [
-    [-58, -72, 20, 26],
-    [-28, -78, 22, 34],
-    [0, -80, 18, 24],
-    [30, -76, 22, 32],
-    [60, -70, 18, 24],
-    [-70, 10, 18, 26],
-    [70, 14, 18, 28],
-    [-62, 64, 22, 28],
-    [0, 76, 24, 30],
-    [62, 66, 20, 26],
+    [-112, -136, 36, 44],
+    [-56, -146, 40, 58],
+    [0, -150, 34, 42],
+    [58, -144, 40, 54],
+    [114, -132, 36, 44],
+    [-142, 18, 34, 46],
+    [142, 26, 34, 50],
+    [-122, 124, 40, 50],
+    [0, 148, 44, 54],
+    [122, 126, 38, 46],
   ];
   for (const [x, z, radius, height] of ridgeData) {
     const peak = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 5), ridgeMat);
@@ -290,26 +310,26 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   const groundTex = makeGroundTexture(renderer);
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(WORLD, WORLD),
-    new THREE.MeshStandardMaterial({ map: groundTex, color: '#9aa3c0', roughness: 0.78, metalness: 0.2 }),
+    new THREE.MeshStandardMaterial({ map: groundTex, color: '#ffffff', roughness: 0.84, metalness: 0.05 }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0, 0, 0);
   scene.add(floor);
 
-  // ---------------- Shared materials
-  const stone = std('#2a2e3d', 0.92, 0.08);
-  const stoneLight = std('#3b4054', 0.88, 0.1);
-  const stoneDark = std('#1a1d29', 0.94, 0.05);
-  const goldMetal = std('#c7963e', 0.35, 0.85);
-  const darkMetal = std('#2c2f3c', 0.5, 0.7);
+  // ---------------- Shared materials (mid-bright stone so shapes read in daylight)
+  const stone = std('#6a7390', 0.92, 0.08);
+  const stoneLight = std('#909ab8', 0.88, 0.1);
+  const stoneDark = std('#49506a', 0.94, 0.05);
+  const goldMetal = std('#e2b45c', 0.35, 0.8);
+  const darkMetal = std('#565d78', 0.5, 0.65);
   const crateMat = std('#ffffff', 0.86, 0.05, { map: makeCrateTexture() });
-  const crateTrim = std('#2a1a0f', 0.8, 0.15);
+  const crateTrim = std('#4c3320', 0.8, 0.15);
 
   const crystalMats: Record<string, THREE.MeshStandardMaterial> = {
-    cyan: std('#58e6ff', 0.22, 0.2, { emissive: '#2fc8ff', emissiveIntensity: 1.9, flatShading: true }),
-    amber: std('#ffb347', 0.22, 0.2, { emissive: '#ff9a1f', emissiveIntensity: 1.7, flatShading: true }),
-    violet: std('#c58bff', 0.22, 0.2, { emissive: '#9a5cff', emissiveIntensity: 1.9, flatShading: true }),
-    orange: std('#ff8a3a', 0.22, 0.2, { emissive: '#ff6a1c', emissiveIntensity: 1.9, flatShading: true }),
+    cyan: std('#6feaff', 0.22, 0.2, { emissive: '#38d4ff', emissiveIntensity: 1.6, flatShading: true }),
+    amber: std('#ffc061', 0.22, 0.2, { emissive: '#ffa62e', emissiveIntensity: 1.45, flatShading: true }),
+    violet: std('#d3a4ff', 0.22, 0.2, { emissive: '#a56bff', emissiveIntensity: 1.6, flatShading: true }),
+    orange: std('#ff9f58', 0.22, 0.2, { emissive: '#ff7a2c', emissiveIntensity: 1.6, flatShading: true }),
   };
 
   const glows: { sprite: THREE.Sprite; base: number; phase: number; speed: number }[] = [];
@@ -349,7 +369,7 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     addBox(2.2, 0.4, WORLD - 3.2, side * EDGE, 5.4, 0, stoneLight);
     addBox(1.1, 0.7, WORLD - 3.8, side * (EDGE - 0.55), 0.35, 0, stoneDark);
     // battlements
-    for (let p = -36; p <= 36; p += 9) {
+    for (let p = -72; p <= 72; p += 12) {
       addBox(1.6, 1.5, 1.9, p, 6.2, side * EDGE, stoneDark);
       addBox(1.9, 1.5, 1.6, side * EDGE, 6.2, p, stoneDark);
     }
@@ -433,9 +453,9 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         const zc = o.z;
         const xc = o.x;
         const mat =
-          zc > 20
+          zc > 44
             ? crystalMats.orange
-            : zc < -20
+            : zc < -44
               ? (xc < 0 ? crystalMats.cyan : crystalMats.amber)
               : xc < 0
                 ? crystalMats.violet
@@ -448,15 +468,15 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         core.rotation.y = Math.random() * Math.PI;
         scene.add(core);
         addGlow(
-          zc > 20 ? '#ff8a3a' : zc < -20 ? '#70d6ff' : xc < 0 ? '#c58bff' : '#58e6ff',
+          zc > 44 ? '#ff9a4a' : zc < -44 ? (xc < 0 ? '#70d6ff' : '#ffc061') : xc < 0 ? '#c58bff' : '#70d6ff',
           o.h * 1.35,
           0.55,
           xc,
           0.9 + o.h * 0.55,
           zc,
         );
-        if (zc > 30 && Math.abs(xc) < 1) {
-          portalLight = new THREE.PointLight('#ff8a3d', 42, 26, 2);
+        if (zc > 60 && Math.abs(xc) < 1) {
+          portalLight = new THREE.PointLight('#ff8a3d', 55, 34, 2);
           portalLight.position.set(xc, 4, zc);
           scene.add(portalLight);
         }
@@ -479,7 +499,7 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         crown.position.set(o.x, 13.4, o.z);
         scene.add(crown);
         addGlow('#70d6ff', 8.5, 0.6, o.x, 13.4, o.z);
-        spireLight = new THREE.PointLight('#70d6ff', 48, 34, 2);
+        spireLight = new THREE.PointLight('#70d6ff', 60, 40, 2);
         spireLight.position.set(o.x, 12, o.z + 2);
         scene.add(spireLight);
         break;
@@ -502,7 +522,7 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
           }
         }
         addGlow('#ff9a3c', 6.8, 0.6, o.x, 3.0, o.z);
-        forgeLight = new THREE.PointLight('#ff8a3d', 58, 30, 2);
+        forgeLight = new THREE.PointLight('#ff8a3d', 70, 36, 2);
         forgeLight.position.set(o.x, 4.2, o.z);
         scene.add(forgeLight);
         break;
@@ -513,15 +533,16 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     }
   }
 
-  // ---------------- Ambient embers and dust motes over the whole arena
-  const emberCount = 110;
+  // ---------------- Ambient embers and dust motes: two clouds that follow the camera so
+  // the whole bigger arena stays alive while only a small near field is drawn.
+  const emberCount = 140;
   const emberGeo = new THREE.BufferGeometry();
   const emberPos = new Float32Array(emberCount * 3);
   const emberSeed: { x: number; y: number; z: number; speed: number; phase: number }[] = [];
   for (let i = 0; i < emberCount; i++) {
     emberSeed.push({
       x: (Math.random() - 0.5) * 72,
-      y: Math.random() * 7,
+      y: Math.random() * 8,
       z: (Math.random() - 0.5) * 72,
       speed: 0.3 + Math.random() * 0.5,
       phase: Math.random() * 10,
@@ -531,10 +552,10 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   const embers = new THREE.Points(
     emberGeo,
     new THREE.PointsMaterial({
-      color: '#ffb060',
-      size: 0.14,
+      color: '#ffc27a',
+      size: 0.16,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.6,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -543,15 +564,15 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   embers.frustumCulled = false;
   scene.add(embers);
 
-  const moteCount = 90;
+  const moteCount = 110;
   const moteGeo = new THREE.BufferGeometry();
   const motePos = new Float32Array(moteCount * 3);
   const moteSeed: { x: number; y: number; z: number; phase: number; speed: number }[] = [];
   for (let i = 0; i < moteCount; i++) {
     moteSeed.push({
-      x: (Math.random() - 0.5) * 64,
+      x: (Math.random() - 0.5) * 72,
       y: 0.5 + Math.random() * 5,
-      z: (Math.random() - 0.5) * 64,
+      z: (Math.random() - 0.5) * 72,
       phase: Math.random() * 10,
       speed: 0.08 + Math.random() * 0.16,
     });
@@ -572,14 +593,17 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   motes.frustumCulled = false;
   scene.add(motes);
 
-  const update = (t: number, dt: number): void => {
+  const update = (t: number, dt: number, px = 0, pz = 0): void => {
     for (const gl of glows) {
       const f = 0.86 + 0.1 * Math.sin(t * gl.speed + gl.phase);
       gl.sprite.scale.setScalar(gl.base * (0.9 + f * 0.16));
     }
-    if (forgeLight) forgeLight.intensity = 58 * (0.88 + 0.09 * Math.sin(t * 6.8) + 0.03 * Math.sin(t * 17.1));
-    if (spireLight) spireLight.intensity = 48 * (0.85 + 0.12 * Math.sin(t * 2.2));
-    if (portalLight) portalLight.intensity = 42 * (0.85 + 0.12 * Math.sin(t * 3.1 + 1));
+    // Keep the small ember and mote clouds centred on the player, wherever they walk in the big yard.
+    embers.position.set(px, 0, pz);
+    motes.position.set(px, 0, pz);
+    if (forgeLight) forgeLight.intensity = 70 * (0.88 + 0.09 * Math.sin(t * 6.8) + 0.03 * Math.sin(t * 17.1));
+    if (spireLight) spireLight.intensity = 60 * (0.85 + 0.12 * Math.sin(t * 2.2));
+    if (portalLight) portalLight.intensity = 55 * (0.85 + 0.12 * Math.sin(t * 3.1 + 1));
 
     const ep = emberGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < emberCount; i++) {

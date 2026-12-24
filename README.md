@@ -27,10 +27,13 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 ## What is in the game
 
 - **Shared real-time arena.** Everyone in a room fights in the same 3D arena. Names and health bars float above fighters. Snapshots stream at 20 Hz from an authoritative 30 Hz server loop.
-- **A real open world.** The arena is 76 × 76 units (about 28 times the floor of the first yard). It has five zones with clear landmarks, plus pillars, broken ruins, walls, crates and crystals for cover. Walls and pillars block ranged attacks, so you can break line of sight and pick your fights.
+- **Smooth movement on phone data.** Your own fighter is predicted on the client, so your input moves you at once and the server never yanks you back: its small position acks only ease a correction over the next few frames. Other fighters are interpolated between snapshots. Input is sent at a steady 20 Hz with sequence numbers, and snapshots are compact: each fighter is a short tuple and slow fields (name, weapon, kills, deaths, score) are sent only when they change. Cooldowns, swap pause and respawn timer go to each human separately. A 150 ms round trip with 10% input loss still walks smoothly (checked in the test suite).
+- **A big open world.** The arena is 152 × 152 units (double each side of round 3, four times the floor area). The middle is a wide open forge plaza (at least 16 units across, with eight clear units around the forge itself) and four landmark zones sit far apart: the Asgard Spire at 58 units north, the Xandar Ruins at 56 east, the Vibranium Pit at 56 west and the Portal Bazaar at 58 south. Gate walls leave 12-unit openings and the ruin walls leave 28-unit gaps. Pillars, broken ruins, walls, crates and crystals give cover and block ranged attacks, so you can break line of sight and pick your fights.
+- **No more stuck or blocked movement.** The player collision circle is only 0.42 units wide, walls and props push the circle out along the shallowest side so you slide along them at full speed, and corners cannot trap you. If a player ever ends up inside an obstacle, the unstuck rule moves them to the nearest free spot. All 20 spawn points are open ground with at least 0.9 units of clearance, and a test checks that.
+- **Bright and easy to read.** The yard is a bright dusk, not a dark cave: strong ambient, hemisphere and key lights, a lit sky dome, lighter fog and mid-bright stone, plus a light UI vignette, so the arena reads clearly on a phone screen outdoors while keeping its mood.
 - **Bots to fight alone.** Server-side AI fighters fill any room to six fighters (five bots when you are alone, at least two bots even in a busy room). They have names like *Bot Mjolnir* and *Bot Repulsor*, walk the arena, switch weapons, take cover behind walls, shoot and respawn. They count on the leaderboard and in the kill feed, and they leave when the last human leaves.
 - **All six weapons, switch any time.** You carry every weapon for the whole match. Swap mid-fight with keys `1`–`6`, `Q`/`E`, right-click or the dock, but each swap takes a short pause (0.48 s) and every weapon keeps its own cooldown. No firing every weapon at once.
-- **Lightning pickups.** Ten glowing gold lightning bolts float around the arena. Walk over one and it cuts 2.6 s off every cooldown, with a gold burst and a chime. The pickup then moves to a new random spot and comes back 12 seconds later.
+- **Lightning pickups.** Fourteen glowing gold lightning bolts float around the arena. Walk over one and it cuts 2.6 s off every cooldown, with a gold burst and a chime. The pickup then moves to a new random spot and comes back 12 seconds later.
 - **Navigation map.** A live minimap sits in the top corner on phone and desktop. It shows the arena, walls and cover, your arrow and facing, rivals, bots and lightning pickups.
 - **Six weapons, six play styles.** Each weapon has its own model, animation, range, cooldown, effect and counterplay. See the table below.
 - **.io flow.** Type a name on first load (2 to 14 characters), pick your first weapon, and enter. The game remembers your name and weapon in `localStorage`.
@@ -46,15 +49,15 @@ Stand at the centre and look around: every zone has its own colour and silhouett
 
 | Zone | Where | Landmark | Palette |
 | --- | --- | --- | --- |
-| The Forge | Centre | Glowing forge on a gold ringed plaza, four fire pillars | Gold / ember orange |
-| Asgard Spire | North | 15-unit spire with a cyan crystal crown, gate walls and pillars | Cyan |
-| Xandar Ruins | East | Broken towers, long walls and crystal clusters | Amber |
-| Vibranium Pit | West | Obelisk, ruined blocks and violet crystals | Violet |
-| Portal Bazaar | South | Orange crystal monolith, twin walls and market crates | Orange |
+| The Forge | Centre (0, 0) | Glowing forge on a wide gold ringed plaza, four fire pillars | Gold / ember orange |
+| Asgard Spire | North (0, -58) | 17-unit spire with a cyan crystal crown, gate walls with a 12-unit opening and pillars | Cyan |
+| Xandar Ruins | East (56, 0) | Broken towers, long walls with a 28-unit gap and crystal clusters | Amber |
+| Vibranium Pit | West (-56, 0) | Obelisk, ruined blocks and violet crystals | Violet |
+| Portal Bazaar | South (0, 58) | Orange crystal monolith, twin walls and market crates | Orange |
 
-Boundary walls with corner beacon towers enclose the yard. Fog hides the far edge, shadows are off and geometry is simple primitives, so the bigger world stays cheap to draw on a phone.
+Boundary walls with corner beacon towers enclose the yard. Light dusk fog hides the far edge, shadows are off and geometry is simple primitives, so the bigger world stays cheap to draw on a phone. The sky is a lit dusk gradient, the ground is bright slate, and the lights are raised for outdoor phone screens.
 
-The collision boxes and line-of-sight rules for every wall, pillar, ruin, crate, crystal and spire live in [`shared/balance.json`](shared/balance.json), so the server, the client prediction and the minimap all agree.
+The collision boxes and line-of-sight rules for every wall, pillar, ruin, crate, crystal and spire live in [`shared/balance.json`](shared/balance.json), so the server, the client prediction and the minimap all agree. The slide, push-out and unstuck maths live in [`shared/world.mjs`](shared/world.mjs) and are imported by the server, the browser client and the tests. Prediction and reconciliation live in [`shared/netcode.mjs`](shared/netcode.mjs).
 
 ## Controls
 
@@ -94,11 +97,11 @@ All numbers live in [`shared/balance.json`](shared/balance.json) and are used by
 | Infinity Gauntlet | Close-range snap | 10 s | 60 damage in radius 5.5 around the caster |
 | Sling Ring | Portal strike at a target point | 2.2 s | 42 damage, radius 3, lands 550 ms after cast, cast range 16 |
 
-Arena rules: 100 HP, move speed 5.6, swap pause 0.48 s, respawn 3 s, spawn protection 2 s, kill bonus 100. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
+Arena rules: 100 HP, move speed 5.6, player collision radius 0.42, swap pause 0.48 s, respawn 3 s, spawn protection 2 s, kill bonus 100. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
 
 Bots use the same weapons and rules with small handicaps: 0.85 × damage, 1.3 × cooldown, 0.88 × speed and a random aim spread of about 1 unit. Shield bots guard for a moment when they are hurt at low health.
 
-Pickups: 10 on the map at once, 12 s respawn, each one cuts 2.6 s from every weapon cooldown. Only human players collect them.
+Pickups: 14 on the map at once, 12 s respawn, each one cuts 2.6 s from every weapon cooldown. Only human players collect them.
 
 ## Run locally
 
@@ -126,7 +129,12 @@ Multiplayer test with real WebSocket clients:
 npm run test:mp
 ```
 
-It checks joining, the pickup list, room isolation, seeing each other, server-authoritative movement, ring damage, shield block reduction, the weapon swap delay, per-weapon cooldowns, charged Mjolnir kill credit, respawn with protection, sling portal delay, lightning pickup cooldown cut and relocation, and the health endpoint. Then it starts a second server with bots on and checks that a solo player sees five bots, bots move and attack, the solo player gets a kill credited against a bot, the kill counts on the scoreboard, the bot respawns, and bots leave with the last human.
+It runs 26 checks in four groups:
+
+- **Layout and collision (6):** arena size and open centre, every spawn point clear of props, wide gaps in wall lines, diagonal walk into a wall slides along it, corners never trap the player, and a player placed inside an obstacle is moved to the nearest free spot.
+- **Live multiplayer (13):** joining, the pickup list, room isolation, seeing each other, server-authoritative movement, ring damage, shield block reduction, the weapon swap delay, per-weapon cooldowns, charged Mjolnir kill credit, respawn with protection, sling portal delay, lightning pickup cooldown cut and relocation, and the health endpoint. Then a live wall-slide check over WebSocket.
+- **Latency and packet loss:** a real client socket delayed by 75 ms each way (150 ms round trip) with 10% of inputs dropped walks a 3.6 s course using the shared prediction code; it checks steady 20 Hz input, eased corrections, zero hard snaps, no visible frame jump, and that prediction settles close to the server position.
+- **Bots (5):** a solo player sees five bots, bots move and attack, the solo player gets a kill credited against a bot, the kill counts on the scoreboard, the bot respawns, and bots leave with the last human.
 
 ## Deploy permanent hosting
 
@@ -152,9 +160,11 @@ Put it behind any HTTPS reverse proxy that forwards WebSocket upgrades on `/ws` 
 ```
 server/
   index.mjs             HTTP server, static dist/ or Vite middleware, /ws WebSocket, /health
-  arena.mjs             Authoritative rooms, world collision, weapons, bots, pickups, snapshots
+  arena.mjs             Authoritative rooms, weapons, bots, pickups, compact snapshots, per-player status
 shared/
   balance.json          Arena size, obstacles, spawns, bots, pickups and weapon balance
+  world.mjs             Sliding collision, push-out, unstuck rule and line of sight (server + client + tests)
+  netcode.mjs           Local movement prediction and eased server reconciliation
 src/
   App.tsx               Join flow, HUD, leaderboard, kill feed, dock, touch controls
   components/
@@ -178,9 +188,10 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 
 ## How it works
 
-- **Server authority.** `server/arena.mjs` owns player positions, collision, health, cooldowns, weapon swaps, bots, pickups, projectiles, the delayed sling strike, kills and respawns. Clients send small intent messages (`input`, `attack`, `block`, `switch`).
+- **Server authority.** `server/arena.mjs` owns player positions, collision, health, cooldowns, weapon swaps, bots, pickups, projectiles, the delayed sling strike, kills and respawns. Clients send small intent messages (`input` with a sequence number, `attack`, `block`, `switch`).
+- **Light snapshots.** Each 20 Hz snapshot is a list of short tuples `[id, x, z, facing, hp, flags]`; a fighter's weapon, kills, deaths, score and name are appended only when they changed. Every 100 ms each human also gets a private `me` message with own cooldowns, swap pause, respawn countdown and the position + input sequence ack. That keeps a six-fighter snapshot around a few hundred bytes.
+- **Prediction and reconciliation.** The client moves its own fighter at once, records the predicted position for every input sequence, and compares it with the server position carried by each `me` ack. Small differences are spread over the next frames (ease factor 10/s, ignore below 0.12 units); only a real teleport such as a respawn or unstuck jump snaps. Other fighters play their snapshot samples 90 ms in the past and slide between the two surrounding samples.
 - **Bots on the server.** Each room keeps its fighter count near six. Bots pick a target, steer toward their weapon's preferred range with strafing and obstacle detours, respect line of sight, fire with an aim spread and a reaction delay, swap weapons through the same swap-delay path as humans, and respawn after 3 seconds.
-- **Client prediction.** The local player predicts movement (with the same circle-versus-box collision as the server), charges, cooldowns, swaps and its own cast visuals, then reconciles against server snapshots. Other players are interpolated from snapshots so movement stays smooth at phone latency.
 - **Shared world and balance.** `shared/balance.json` is imported by the server, the client, the minimap and the tests, so the arena walls, damage numbers, ranges, cooldowns, bot handicaps and pickup values cannot drift apart.
 - **Weapon identity.** Each attack is resolved on the server with a weapon id. Damage events carry the attacker and weapon, and the killing blow assigns the kill and the 100-point bonus to that weapon.
 - **Rendering.** Three.js renders the arena, fighters, weapons, pickups, particles and beams with fog and no shadow maps. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.

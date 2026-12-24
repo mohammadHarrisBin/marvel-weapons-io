@@ -1,4 +1,5 @@
 import balance from '../shared/balance.json' with { type: 'json' };
+import { pointBlocked, resolveCircle, segmentBlocked } from '../shared/world.mjs';
 
 const W = balance.weapons;
 const A = balance.arena;
@@ -53,104 +54,18 @@ function uniqueName(room, wanted) {
 }
 
 // ---------------------------------------------------------------- World geometry
-
-/** Push a circle (pos, r) out of every obstacle box and keep it inside the arena. */
-function resolveCircle(pos, r) {
-  for (let iter = 0; iter < 3; iter++) {
-    let moved = false;
-    for (const o of O) {
-      const minX = o.x - o.w / 2;
-      const maxX = o.x + o.w / 2;
-      const minZ = o.z - o.d / 2;
-      const maxZ = o.z + o.d / 2;
-      const cx = clamp(pos.x, minX, maxX);
-      const cz = clamp(pos.z, minZ, maxZ);
-      const dx = pos.x - cx;
-      const dz = pos.z - cz;
-      const d2 = dx * dx + dz * dz;
-      if (d2 >= r * r) continue;
-      if (d2 > 1e-8) {
-        const d = Math.sqrt(d2);
-        const push = r - d;
-        pos.x += (dx / d) * push;
-        pos.z += (dz / d) * push;
-      } else {
-        const left = pos.x - minX;
-        const right = maxX - pos.x;
-        const top = pos.z - minZ;
-        const bottom = maxZ - pos.z;
-        const m = Math.min(left, right, top, bottom);
-        if (m === left) pos.x = minX - r;
-        else if (m === right) pos.x = maxX + r;
-        else if (m === top) pos.z = minZ - r;
-        else pos.z = maxZ + r;
-      }
-      moved = true;
-    }
-    pos.x = clamp(pos.x, A.xMin, A.xMax);
-    pos.z = clamp(pos.z, A.zMin, A.zMax);
-    if (!moved) break;
-  }
-  return pos;
-}
-
-function pointBlocked(x, z, margin) {
-  for (const o of O) {
-    if (Math.abs(x - o.x) <= o.w / 2 + margin && Math.abs(z - o.z) <= o.d / 2 + margin) return true;
-  }
-  return false;
-}
-
-/** True when a wall, pillar, ruin or crate stands between two points (line of sight for attacks). */
-function segmentBlocked(x1, z1, x2, z2) {
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  for (const o of O) {
-    const minX = o.x - o.w / 2 - 0.2;
-    const maxX = o.x + o.w / 2 + 0.2;
-    const minZ = o.z - o.d / 2 - 0.2;
-    const maxZ = o.z + o.d / 2 + 0.2;
-    let t0 = 0;
-    let t1 = 1;
-    if (Math.abs(dx) < 1e-9) {
-      if (x1 < minX || x1 > maxX) continue;
-    } else {
-      let ta = (minX - x1) / dx;
-      let tb = (maxX - x1) / dx;
-      if (ta > tb) {
-        const t = ta;
-        ta = tb;
-        tb = t;
-      }
-      t0 = Math.max(t0, ta);
-      t1 = Math.min(t1, tb);
-      if (t0 > t1) continue;
-    }
-    if (Math.abs(dz) < 1e-9) {
-      if (z1 < minZ || z1 > maxZ) continue;
-    } else {
-      let ta = (minZ - z1) / dz;
-      let tb = (maxZ - z1) / dz;
-      if (ta > tb) {
-        const t = ta;
-        ta = tb;
-        tb = t;
-      }
-      t0 = Math.max(t0, ta);
-      t1 = Math.min(t1, tb);
-      if (t0 > t1) continue;
-    }
-    if (t1 >= 0 && t0 <= 1) return true;
-  }
-  return false;
-}
+// Collision, push-out and line of sight live in shared/world.mjs so the server,
+// the browser prediction and the tests all use the same rules.
+const blockedAt = (x, z, margin) => pointBlocked(x, z, margin, O);
+const blockedSegment = (x1, z1, x2, z2) => segmentBlocked(x1, z1, x2, z2, O);
+const slide = (pos, r) => resolveCircle(pos, r, O, A);
 
 /** A random open point that is clear of obstacles, far from fighters and other pickups. */
 function randomOpenPoint(room, bound, clearance = 1.8) {
   for (let i = 0; i < 50; i++) {
     const x = rand(-bound, bound);
     const z = rand(-bound, bound);
-    if (pointBlocked(x, z, clearance)) continue;
+    if (blockedAt(x, z, clearance)) continue;
     let bad = false;
     for (const p of room.players.values()) {
       if (p.alive && dist2(p.x, p.z, x, z) < 5) {
@@ -315,7 +230,10 @@ export class Arena {
   }
 
   makePlayer(room, name, weapon, isBot, now) {
-    const [x, z] = this.chooseSpawn(room);
+    const spawn = this.chooseSpawn(room);
+    const pos = slide({ x: spawn[0], z: spawn[1] }, PLAYER_R);
+    const x = pos.x;
+    const z = pos.z;
     const id = isBot ? `b${this.nextId++}` : `p${this.nextId++}`;
     const p = {
       id,
@@ -330,6 +248,8 @@ export class Arena {
       facing: Math.atan2(-x, -z),
       moveX: 0,
       moveZ: 0,
+      seq: 0,
+      sig: '',
       hp: balance.maxHp,
       alive: true,
       blocking: false,
@@ -391,6 +311,8 @@ export class Arena {
     p.conn = conn;
     conn.player = p;
     room.players.set(p.id, p);
+    // A newcomer has not seen any earlier snapshot, so resend every fighter's slow fields once.
+    for (const q of room.players.values()) q.sig = '';
     this.fillBots(room, now);
 
     this.send(conn.ws, {
@@ -548,7 +470,7 @@ export class Arena {
       mz = uz * radial + ux * b.strafe * side;
     } else {
       if (!b.waypoint || now >= b.waypoint.until || dist2(b.waypoint.x, b.waypoint.z, p.x, p.z) < 1.3) {
-        const spot = randomOpenPoint(room, 30, 1.5);
+        const spot = randomOpenPoint(room, 58, 1.5);
         b.waypoint = { x: spot.x, z: spot.z, until: now + rand(3500, 6500) };
       }
       const dx = b.waypoint.x - p.x;
@@ -566,7 +488,7 @@ export class Arena {
         const tx = -mz * b.strafe;
         const tz = mx * b.strafe;
         const spot = { x: p.x + mx * 2.2 + tx * 4.5, z: p.z + mz * 2.2 + tz * 4.5 };
-        const pos = resolveCircle({ x: spot.x, z: spot.z }, PLAYER_R);
+        const pos = slide({ x: spot.x, z: spot.z }, PLAYER_R);
         b.detour = { x: pos.x, z: pos.z, until: now + rand(700, 1200) };
         b.strafe = -b.strafe;
       }
@@ -593,7 +515,7 @@ export class Arena {
       mz = 0;
     }
     const pos = { x: p.x + mx * speed * dt, z: p.z + mz * speed * dt };
-    resolveCircle(pos, PLAYER_R);
+    slide(pos, PLAYER_R);
     p.x = pos.x;
     p.z = pos.z;
     p.moveX = mx;
@@ -620,7 +542,7 @@ export class Arena {
     if ((p.cooldowns[p.weapon] || 0) > 0.5) return;
     const w = W[p.weapon];
     if (dist > this.botAttackRange(p.weapon)) return;
-    if (dist > 1.8 && segmentBlocked(p.x, p.z, target.x, target.z)) return;
+    if (dist > 1.8 && blockedSegment(p.x, p.z, target.x, target.z)) return;
 
     const jitter = B.aimJitter * (0.35 + Math.min(1.2, dist / 14));
     let tx = target.x + rand(-jitter, jitter);
@@ -680,6 +602,7 @@ export class Arena {
     if (Number.isFinite(ax) && Number.isFinite(az) && ax * ax + az * az > 1e-4) {
       p.facing = Math.atan2(ax, az);
     }
+    if (Number.isFinite(Number(msg.s))) p.seq = Number(msg.s);
     p.lastInputAt = now;
   }
 
@@ -709,7 +632,7 @@ export class Arena {
 
   hasLineOfSight(room, p, v) {
     if (dist2(p.x, p.z, v.x, v.z) < 1.9) return true;
-    return !segmentBlocked(p.x, p.z, v.x, v.z);
+    return !blockedSegment(p.x, p.z, v.x, v.z);
   }
 
   /** Closest rival to the aim point; falls back to the best target in the aim cone. Hits need line of sight. */
@@ -751,7 +674,7 @@ export class Arena {
       dx *= castRange / len;
       dz *= castRange / len;
     }
-    const pos = resolveCircle(
+    const pos = slide(
       {
         x: clamp(p.x + dx, A.xMin + 0.4, A.xMax - 0.4),
         z: clamp(p.z + dz, A.zMin + 0.4, A.zMax - 0.4),
@@ -890,7 +813,7 @@ export class Arena {
           for (const v of room.players.values()) {
             if (v === p || !v.alive || chain.includes(v)) continue;
             const d = dist2(v.x, v.z, current.x, current.z);
-            if (d <= w.chainRange && d < best && !segmentBlocked(current.x, current.z, v.x, v.z)) {
+            if (d <= w.chainRange && d < best && !blockedSegment(current.x, current.z, v.x, v.z)) {
               best = d;
               next = v;
             }
@@ -916,7 +839,7 @@ export class Arena {
           const proj = dx * dir.x + dz * dir.z;
           if (proj <= 0 || proj > w.beamRange) continue;
           const perp = Math.abs(dx * dir.z - dz * dir.x);
-          if (perp <= w.beamRadius && !segmentBlocked(p.x, p.z, v.x, v.z)) {
+          if (perp <= w.beamRadius && !blockedSegment(p.x, p.z, v.x, v.z)) {
             const res = this.damage(room, p, v, w.beamBase + w.beamScale * charge, 'repulsor');
             if (res) hits.push(res);
           }
@@ -1023,7 +946,10 @@ export class Arena {
   }
 
   respawn(room, p, now) {
-    const [x, z] = this.chooseSpawn(room);
+    const spawn = this.chooseSpawn(room);
+    const pos = slide({ x: spawn[0], z: spawn[1] }, PLAYER_R);
+    const x = pos.x;
+    const z = pos.z;
     p.x = x;
     p.z = z;
     p.hp = balance.maxHp;
@@ -1116,7 +1042,7 @@ export class Arena {
               const slow = p.blocking && p.weapon === 'shield' ? W.shield.blockSlow : 1;
               const speed = balance.moveSpeed * slow;
               const pos = { x: p.x + p.moveX * speed * dt, z: p.z + p.moveZ * speed * dt };
-              resolveCircle(pos, PLAYER_R);
+              slide(pos, PLAYER_R);
               p.x = pos.x;
               p.z = pos.z;
             }
@@ -1162,11 +1088,37 @@ export class Arena {
     };
   }
 
+  /**
+   * Small, light snapshots. Every fighter is a short tuple:
+   *   [id, x, z, facing, hp, flags, weaponIdx?, kills?, deaths?, score?, name?]
+   * flags: 1 alive, 2 blocking, 4 spawn protected, 8 bot.
+   * The slow fields (weapon, kills, deaths, score, name) are appended only when
+   * they changed since the last snapshot for that fighter.
+   * Cooldowns, swap pause and respawn countdown go to each human separately in
+   * broadcastMe() so they are never repeated for every fighter on every tick.
+   */
+  stateTuple(p, now) {
+    const flags =
+      (p.alive ? 1 : 0) |
+      (p.blocking ? 2 : 0) |
+      (p.alive && p.spawnProtectUntil > now ? 4 : 0) |
+      (p.isBot ? 8 : 0);
+    const tuple = [p.id, round2(p.x), round2(p.z), round2(p.facing), p.hp, flags];
+    const extras = [WEAPON_IDS.indexOf(p.weapon), p.kills, p.deaths, p.score, p.name];
+    const sig = extras.join('|');
+    if (p.sig !== sig) {
+      p.sig = sig;
+      for (const e of extras) tuple.push(e);
+    }
+    return tuple;
+  }
+
   broadcastState(now = this.now()) {
     for (const room of this.rooms.values()) {
       if (room.players.size === 0) continue;
-      const players = [...room.players.values()].map((p) => this.serializePlayer(p, now));
-      const payload = JSON.stringify({ t: 'state', now, players });
+      const tuples = [];
+      for (const p of room.players.values()) tuples.push(this.stateTuple(p, now));
+      const payload = JSON.stringify({ t: 's', n: now, p: tuples });
       for (const p of room.players.values()) {
         if (!p.ws || p.ws.readyState !== 1) continue;
         try {
@@ -1174,6 +1126,28 @@ export class Arena {
         } catch {
           /* socket closed while sending */
         }
+      }
+    }
+  }
+
+  /** Per-human status: own cooldowns, swap pause, respawn countdown and movement ack. */
+  broadcastMe(now = this.now()) {
+    for (const room of this.rooms.values()) {
+      for (const p of room.players.values()) {
+        if (p.isBot || !p.ws || p.ws.readyState !== 1) continue;
+        const msg = {
+          t: 'me',
+          cd: Math.round(p.cooldowns[p.weapon] || 0),
+          cds: WEAPON_IDS.map((w) => Math.round(p.cooldowns[w] || 0)),
+          sw: p.alive ? Math.max(0, Math.round(p.swapUntil - now)) : 0,
+          r: p.alive ? 0 : Math.max(0, Math.round(((p.respawnAt - now) / 1000) * 100) / 100),
+          s: p.seq || 0,
+          x: round2(p.x),
+          z: round2(p.z),
+          a: p.alive ? 1 : 0,
+          bl: p.blocking ? 1 : 0,
+        };
+        this.send(p.ws, msg);
       }
     }
   }

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import balance from '../../shared/balance.json';
+import { resolveCircle as resolveWorldCircle } from '../../shared/world.mjs';
+import { Predictor } from '../../shared/netcode.mjs';
 import { AudioSynth } from './audio';
 import {
   FxItem,
@@ -156,6 +158,7 @@ interface Actor {
   prevZ: number;
   facing: number;
   facingTarget: number;
+  netSamples: { t: number; x: number; z: number; f: number }[];
 
   hp: number;
   alive: boolean;
@@ -449,7 +452,11 @@ export class ArenaClient {
   private joyY = 0;
   private moveWorldX = 0;
   private moveWorldZ = 0;
-  private inputAcc = 1;
+  private inputAcc = 0;
+  private inputSeq = 0;
+  private lastSentSeq = 0;
+  private predictor = new Predictor();
+  private knownInfo = new Map<string, { name: string; weapon: WeaponId; kills: number; deaths: number; score: number; bot: boolean }>();
   private lastMoveLog = 0;
 
   // Charge
@@ -615,6 +622,12 @@ export class ArenaClient {
         else if (wasReconnect) this.cb.onConnection(true);
         break;
       }
+      case 's':
+        if (this.joined) this.handleStateRaw(msg as unknown as { n?: number; p?: unknown[][] });
+        break;
+      case 'me':
+        if (this.joined) this.handleMe(msg as unknown as { cd?: number; cds?: number[]; sw?: number; r?: number; s?: number; x?: number; z?: number; a?: number });
+        break;
       case 'state':
         if (this.joined) this.handleState((msg as unknown as { players: NetPlayer[] }).players ?? []);
         break;
@@ -701,6 +714,19 @@ export class ArenaClient {
     this.score = msg.player.score;
     this.protected = msg.player.prot;
     this.playerPos.set(msg.player.x, 0, msg.player.z);
+    this.predictor.reset(msg.player.x, msg.player.z);
+    this.inputSeq = 0;
+    this.lastSentSeq = 0;
+    this.inputAcc = 0.05;
+    this.knownInfo.clear();
+    this.knownInfo.set(msg.player.id, {
+      name: msg.player.name,
+      weapon: msg.player.weapon,
+      kills: msg.player.kills,
+      deaths: msg.player.deaths,
+      score: msg.player.score,
+      bot: !!msg.player.bot,
+    });
     this.facingPoint.set(msg.player.x, 1.4, msg.player.z - 6);
     this.cameraYaw = 0;
     this.cameraYawTarget = 0;
@@ -759,11 +785,79 @@ export class ArenaClient {
     this.leaderboard = [];
     this.playerCount = 0;
     this.botCount = 0;
+    this.knownInfo.clear();
+    this.predictor.reset(0, 0);
     this.shake = 0;
     this.blockT = 0;
     this.protected = false;
     this.localAlive = true;
     this.lastHudEmit = -1;
+  }
+
+  /**
+   * Light snapshots: each fighter is [id, x, z, facing, hp, flags, weaponIdx?, kills?, deaths?, score?, name?].
+   * The slow fields at the end appear only when they changed, so we merge them into the cached roster.
+   */
+  private handleStateRaw(msg: { n?: number; p?: unknown[][] }): void {
+    const tuples = msg.p ?? [];
+    const players: NetPlayer[] = [];
+    for (const tup of tuples) {
+      if (!Array.isArray(tup) || tup.length < 6) continue;
+      const id = String(tup[0]);
+      if (tup.length >= 11) {
+        this.knownInfo.set(id, {
+          weapon: WEAPON_IDS[Number(tup[6])] ?? 'rings',
+          kills: Number(tup[7]),
+          deaths: Number(tup[8]),
+          score: Number(tup[9]),
+          name: String(tup[10]),
+          bot: (Number(tup[5]) & 8) !== 0,
+        });
+      }
+      const info = this.knownInfo.get(id);
+      if (!info) continue;
+      const flags = Number(tup[5]);
+      const isLocal = id === this.myId;
+      players.push({
+        id,
+        name: info.name,
+        weapon: info.weapon,
+        x: Number(tup[1]),
+        z: Number(tup[2]),
+        facing: Number(tup[3]),
+        hp: Number(tup[4]),
+        alive: (flags & 1) !== 0,
+        blocking: (flags & 2) !== 0,
+        prot: (flags & 4) !== 0,
+        bot: info.bot,
+        kills: info.kills,
+        deaths: info.deaths,
+        score: info.score,
+        cd: isLocal ? this.serverCdRemaining : 0,
+        cds: isLocal ? WEAPON_IDS.map((w) => this.serverCds[w]) : undefined,
+        swap: isLocal ? this.swapRemaining : 0,
+        respawnIn: isLocal ? this.respawnIn : 0,
+      });
+    }
+    this.handleState(players);
+  }
+
+  /** Own status from the server: cooldowns, swap pause, respawn countdown and the movement ack. */
+  private handleMe(m: { cd?: number; cds?: number[]; sw?: number; r?: number; s?: number; x?: number; z?: number; a?: number }): void {
+    if (typeof m.cd === 'number') this.serverCdRemaining = m.cd;
+    if (Array.isArray(m.cds) && m.cds.length === WEAPON_IDS.length) {
+      for (let i = 0; i < WEAPON_IDS.length; i++) this.serverCds[WEAPON_IDS[i]] = m.cds[i];
+    }
+    if (typeof m.sw === 'number') this.swapRemaining = m.sw;
+    if (typeof m.r === 'number') this.respawnIn = m.r;
+    if (m.a === 1 && this.localAlive && typeof m.x === 'number' && typeof m.z === 'number' && typeof m.s === 'number') {
+      const res = this.predictor.onAck(m.s, m.x, m.z);
+      if (res.snap && res.snapX !== undefined && res.snapZ !== undefined) {
+        // Only a real teleport (respawn, unstuck) snaps; small disagreements are eased in updateLocalMovement.
+        this.playerPos.set(res.snapX, 0, res.snapZ);
+        this.predictor.reset(res.snapX, res.snapZ);
+      }
+    }
   }
 
   private handleState(players: NetPlayer[]): void {
@@ -788,50 +882,46 @@ export class ArenaClient {
         if (this.weapon !== np.weapon) this.applyLocalWeapon(np.weapon);
         this.localAlive = np.alive;
         this.hp = np.hp;
-        this.respawnIn = np.respawnIn;
         this.kills = np.kills;
         this.deaths = np.deaths;
         this.score = np.score;
         this.protected = np.prot;
-        this.serverCdRemaining = np.cd;
-        if (np.cds && np.cds.length === WEAPON_IDS.length) {
-          for (let i = 0; i < WEAPON_IDS.length; i++) this.serverCds[WEAPON_IDS[i]] = np.cds[i];
-        }
-        this.swapRemaining = np.swap ?? 0;
         if (!np.alive) {
           this.localBlocking = false;
           this.cancelCharging();
           for (const w of WEAPON_IDS) this.optimisticUntil[w] = 0;
         }
         if (!wasAlive && np.alive) {
+          // Respawn or first join: the only time the server position is copied straight in.
           this.playerPos.set(np.x, 0, np.z);
+          this.predictor.reset(np.x, np.z);
           this.spawnFx(np.x, np.z, np.weapon, !isNew);
         } else if (isNew) {
           this.playerPos.set(np.x, 0, np.z);
-        } else if (np.alive) {
-          const err = Math.hypot(this.playerPos.x - np.x, this.playerPos.z - np.z);
-          if (err > 2.4) {
-            this.playerPos.set(np.x, 0, np.z);
-          } else if (err > 0.01) {
-            this.playerPos.x += (np.x - this.playerPos.x) * 0.14;
-            this.playerPos.z += (np.z - this.playerPos.z) * 0.14;
-          }
+          this.predictor.reset(np.x, np.z);
         }
         actor.pos.set(this.playerPos.x, 0, this.playerPos.z);
       } else {
         actor.targetX = np.x;
         actor.targetZ = np.z;
+        actor.facingTarget = np.facing;
+        const sample = { t: this.elapsed, x: np.x, z: np.z, f: np.facing };
         if (!wasAlive && np.alive) {
           actor.pos.set(np.x, 0, np.z);
           actor.prevX = np.x;
           actor.prevZ = np.z;
           actor.facing = np.facing;
-          actor.facingTarget = np.facing;
+          actor.netSamples = [sample];
           this.spawnFx(np.x, np.z, np.weapon, false);
         } else if (isNew) {
           actor.pos.set(np.x, 0, np.z);
           actor.prevX = np.x;
           actor.prevZ = np.z;
+          actor.facing = np.facing;
+          actor.netSamples = [sample];
+        } else if (np.alive) {
+          actor.netSamples.push(sample);
+          if (actor.netSamples.length > 30) actor.netSamples.splice(0, actor.netSamples.length - 30);
         }
       }
 
@@ -1081,12 +1171,12 @@ export class ArenaClient {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setClearColor('#050812', 1);
+    this.renderer.toneMappingExposure = 1.28;
+    this.renderer.setClearColor('#2b3d66', 1);
     this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(54, 1, 0.1, 260);
+    this.camera = new THREE.PerspectiveCamera(54, 1, 0.1, 520);
     this.scene.add(this.camera);
     this.yard = buildYard(this.scene, this.renderer, this.isMobile);
 
@@ -1389,6 +1479,7 @@ export class ArenaClient {
       prevZ: np.z,
       facing: np.facing,
       facingTarget: np.facing,
+      netSamples: [],
       hp: np.hp,
       alive: false,
       blocking: false,
@@ -1533,9 +1624,23 @@ export class ArenaClient {
       actor.facing = dampAngle(actor.facing, wanted, 11, dt);
       actor.facingTarget = wanted;
     } else {
-      const k = 1 - Math.exp(-15 * dt);
-      actor.pos.x += (actor.targetX - actor.pos.x) * k;
-      actor.pos.z += (actor.targetZ - actor.pos.z) * k;
+      // Smooth interpolation for everyone else: play the snapshot samples slightly in the past
+      // and slide between the two that surround the render time, so network jitter is hidden.
+      const samples = actor.netSamples;
+      if (samples.length >= 2) {
+        const rt = this.elapsed - 0.09;
+        let i = samples.length - 1;
+        while (i > 0 && samples[i].t > rt) i--;
+        const a = samples[i];
+        const b = samples[Math.min(i + 1, samples.length - 1)];
+        const span = b.t - a.t;
+        const k = span > 1e-4 ? clamp((rt - a.t) / span, 0, 1) : 1;
+        actor.pos.x = a.x + (b.x - a.x) * k;
+        actor.pos.z = a.z + (b.z - a.z) * k;
+      } else if (samples.length === 1) {
+        actor.pos.x = samples[0].x;
+        actor.pos.z = samples[0].z;
+      }
       actor.facing = dampAngle(actor.facing, actor.facingTarget, 12, dt);
     }
 
@@ -2359,8 +2464,9 @@ export class ArenaClient {
     if (this.pressing) activeAim = this.resolveAim(this.pressGround, this.pressAuto);
 
     this.inputAcc += dt;
-    if (this.inputAcc >= 0.08) {
-      this.inputAcc = 0;
+    if (this.inputAcc >= 0.05) {
+      // Steady 20 Hz input stream, independent of frame jitter.
+      this.inputAcc = Math.min(this.inputAcc - 0.05, 0.05);
       this.sendInput(activeAim);
     }
 
@@ -2380,7 +2486,7 @@ export class ArenaClient {
     this.updateFx(dt);
     this.sparks.update(dt);
     this.dust.update(dt);
-    this.yard.update(this.elapsed, dt);
+    this.yard.update(this.elapsed, dt, this.playerPos.x, this.playerPos.z);
     this.updateFxLights(dt);
     this.emitHud(false);
   }
@@ -2416,45 +2522,20 @@ export class ArenaClient {
     this.resolveLocalCircle(pos);
     this.playerPos.x = pos.x;
     this.playerPos.z = pos.z;
+    // Ease any disagreement with the server over the next frames instead of snapping.
+    const corr = this.predictor.step(dt);
+    if (corr.dx !== 0 || corr.dz !== 0) {
+      const cpos = { x: this.playerPos.x + corr.dx, z: this.playerPos.z + corr.dz };
+      this.resolveLocalCircle(cpos);
+      this.playerPos.x = cpos.x;
+      this.playerPos.z = cpos.z;
+    }
+    this.predictor.noteFrame(this.lastSentSeq, this.playerPos.x, this.playerPos.z);
   }
 
-  /** Same circle-vs-box collision as the server, so local prediction matches. */
+  /** Same circle-vs-box collision, slide and unstuck rule as the server (shared/world.mjs), so prediction matches. */
   private resolveLocalCircle(pos: { x: number; z: number }): void {
-    for (let iter = 0; iter < 3; iter++) {
-      let moved = false;
-      for (const o of OBS) {
-        const minX = o.x - o.w / 2;
-        const maxX = o.x + o.w / 2;
-        const minZ = o.z - o.d / 2;
-        const maxZ = o.z + o.d / 2;
-        const cx = clamp(pos.x, minX, maxX);
-        const cz = clamp(pos.z, minZ, maxZ);
-        const dx = pos.x - cx;
-        const dz = pos.z - cz;
-        const d2 = dx * dx + dz * dz;
-        if (d2 >= PLAYER_R * PLAYER_R) continue;
-        if (d2 > 1e-8) {
-          const d = Math.sqrt(d2);
-          const push = PLAYER_R - d;
-          pos.x += (dx / d) * push;
-          pos.z += (dz / d) * push;
-        } else {
-          const left = pos.x - minX;
-          const right = maxX - pos.x;
-          const top = pos.z - minZ;
-          const bottom = maxZ - pos.z;
-          const m = Math.min(left, right, top, bottom);
-          if (m === left) pos.x = minX - PLAYER_R;
-          else if (m === right) pos.x = maxX + PLAYER_R;
-          else if (m === top) pos.z = minZ - PLAYER_R;
-          else pos.z = maxZ + PLAYER_R;
-        }
-        moved = true;
-      }
-      pos.x = clamp(pos.x, A.xMin, A.xMax);
-      pos.z = clamp(pos.z, A.zMin, A.zMax);
-      if (!moved) break;
-    }
+    resolveWorldCircle(pos, PLAYER_R, OBS, A, 4);
   }
 
   private sendInput(aim: AimResult): void {
@@ -2469,8 +2550,13 @@ export class ArenaClient {
       dx = 0;
       dz = -1;
     }
+    this.inputSeq += 1;
+    this.lastSentSeq = this.inputSeq;
+    // Record the predicted position for this input right away, then the frame loop keeps adding frames.
+    this.predictor.noteFrame(this.lastSentSeq, this.playerPos.x, this.playerPos.z);
     this.send({
       t: 'input',
+      s: this.inputSeq,
       mx: this.localAlive ? round3(this.moveWorldX) : 0,
       my: this.localAlive ? round3(this.moveWorldZ) : 0,
       ax: round3(dx),

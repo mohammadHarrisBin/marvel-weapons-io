@@ -76,7 +76,7 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
           <h1 className="entry-title">
             Armory <em>Yard</em>
           </h1>
-          <p className="entry-tagline">All six legendary weapons, all yours. One big open arena with bots. The last hit takes the kill.</p>
+          <p className="entry-tagline">All six legendary weapons, all yours. One huge bright arena with bots. The last hit takes the kill.</p>
         </header>
 
         <div className="entry-grid">
@@ -181,7 +181,9 @@ export function EntryScreen({ initialName, initialWeapon, room, joining, error, 
             <div className="info-tip">
               <strong>Bots and pickups:</strong> AI fighters join any room with fewer than six fighters, so you always
               have someone to fight. Walk over the floating gold lightning to cut every cooldown by 2.6 seconds. Follow
-              the minimap: gold spires in the north, amber ruins east, violet pit west, orange portal south.
+              the minimap: the forge glows gold in the middle, the spire is north, amber ruins east, violet pit west,
+              orange portal south. The middle of the yard is wide open, and when you brush a wall you slide along it
+              instead of sticking.
             </div>
           </aside>
         </div>

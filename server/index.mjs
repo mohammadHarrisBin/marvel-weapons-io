@@ -163,6 +163,7 @@ export async function startServer(opts = {}) {
 
   const tickTimer = setInterval(() => arena.tick(), 33);
   const stateTimer = setInterval(() => arena.broadcastState(), 50);
+  const meTimer = setInterval(() => arena.broadcastMe(), 100);
   const heartbeat = setInterval(() => {
     for (const client of wss.clients) {
       if (client.isAlive === false) {
@@ -186,6 +187,7 @@ export async function startServer(opts = {}) {
   } catch (err) {
     clearInterval(tickTimer);
     clearInterval(stateTimer);
+    clearInterval(meTimer);
     clearInterval(heartbeat);
     if (vite) await vite.close().catch(() => {});
     throw err;
@@ -203,6 +205,7 @@ export async function startServer(opts = {}) {
     async close() {
       clearInterval(tickTimer);
       clearInterval(stateTimer);
+      clearInterval(meTimer);
       clearInterval(heartbeat);
       for (const c of wss.clients) c.terminate();
       await new Promise((resolve) => wss.close(() => resolve()));

@@ -63,7 +63,7 @@ button {
   inset: 0;
   z-index: 2;
   pointer-events: none;
-  background: radial-gradient(ellipse at 50% 46%, transparent 42%, rgba(2, 4, 10, 0.5) 100%);
+  background: radial-gradient(ellipse at 50% 46%, transparent 48%, rgba(8, 14, 28, 0.26) 100%);
 }
 
 .top-shade {
@@ -74,7 +74,7 @@ button {
   height: 210px;
   z-index: 2;
   pointer-events: none;
-  background: linear-gradient(to bottom, rgba(3, 6, 13, 0.9), rgba(3, 6, 13, 0.42) 46%, transparent);
+  background: linear-gradient(to bottom, rgba(10, 18, 38, 0.62), rgba(10, 18, 38, 0.26) 46%, transparent);
 }
 
 /* ---------- Top HUD ---------- */

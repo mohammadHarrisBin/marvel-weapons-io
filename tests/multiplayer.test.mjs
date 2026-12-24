@@ -4,8 +4,14 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { startServer } from '../server/index.mjs';
 import balance from '../shared/balance.json' with { type: 'json' };
+import { resolveCircle, isFree, pointBlocked } from '../shared/world.mjs';
+import { Predictor } from '../shared/netcode.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const WEAPON_IDS = Object.keys(balance.weapons);
+const ARENA = balance.arena;
+const OBS = balance.obstacles;
+const PLAYER_R = balance.playerRadius;
 
 class Client {
   constructor(url, name, weapon, room) {
@@ -15,9 +21,19 @@ class Client {
     this.messages = [];
     this.listeners = new Set();
     this.id = '';
+    this.info = new Map();
+    this.meMsg = null;
     this.ws = new WebSocket(url);
     this.ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString());
+      const raw = JSON.parse(data.toString());
+      if (raw.t === 'me') {
+        // Own status (cooldowns, swap pause, respawn countdown, position ack) lives outside the snapshots.
+        this.meMsg = raw;
+        this.meAt = Date.now();
+        this.patchMe();
+        return;
+      }
+      const msg = raw.t === 's' ? this.decodeState(raw) : raw;
       msg._i = this.messages.length;
       this.messages.push(msg);
       for (const l of [...this.listeners]) l(msg);
@@ -25,6 +41,68 @@ class Client {
     this.ws.on('error', (err) => {
       for (const l of [...this.listeners]) l({ t: '__error', err });
     });
+  }
+
+  /** Turn the compact server snapshot [id, x, z, facing, hp, flags, weaponIdx?, kills?, deaths?, score?, name?] into full player objects. */
+  decodeState(raw) {
+    const players = [];
+    for (const tup of raw.p ?? []) {
+      const id = String(tup[0]);
+      const flags = Number(tup[5]);
+      if (tup.length >= 11) {
+        this.info.set(id, {
+          weapon: WEAPON_IDS[Number(tup[6])],
+          kills: Number(tup[7]),
+          deaths: Number(tup[8]),
+          score: Number(tup[9]),
+          name: String(tup[10]),
+          bot: (flags & 8) !== 0,
+        });
+      }
+      const info = this.info.get(id);
+      if (!info) continue;
+      players.push({
+        id,
+        name: info.name,
+        weapon: info.weapon,
+        bot: info.bot,
+        x: Number(tup[1]),
+        z: Number(tup[2]),
+        facing: Number(tup[3]),
+        hp: Number(tup[4]),
+        alive: (flags & 1) !== 0,
+        blocking: (flags & 2) !== 0,
+        prot: (flags & 4) !== 0,
+        kills: info.kills,
+        deaths: info.deaths,
+        score: info.score,
+        cd: 0,
+        cds: WEAPON_IDS.map(() => 0),
+        swap: 0,
+        respawnIn: 0,
+      });
+    }
+    const state = { t: 'state', now: raw.n, players, _raw: raw };
+    this.applyMe(state);
+    return state;
+  }
+
+  applyMe(state) {
+    const m = this.meMsg;
+    if (!m) return;
+    const local = state.players.find((p) => p.id === this.id);
+    if (!local) return;
+    // Timers were true when the message was sent; tick them down to the moment this state arrived.
+    const el = Math.max(0, Date.now() - (this.meAt ?? Date.now()));
+    local.cd = Math.max(0, m.cd - el);
+    local.cds = m.cds.map((v) => Math.max(0, v - el));
+    local.swap = Math.max(0, m.sw - el);
+    local.respawnIn = Math.max(0, m.r - el / 1000);
+  }
+
+  patchMe() {
+    const st = this.latestState();
+    if (st) this.applyMe(st);
   }
 
   async open() {
@@ -65,6 +143,16 @@ class Client {
     this.id = welcome.id;
     this.name = welcome.name;
     this.welcome = welcome;
+    this.info.set(this.id, {
+      weapon: welcome.player.weapon,
+      kills: welcome.player.kills,
+      deaths: welcome.player.deaths,
+      score: welcome.player.score,
+      name: welcome.player.name,
+      bot: false,
+    });
+    this.meMsg = { cd: welcome.player.cd, cds: welcome.player.cds, sw: welcome.player.swap, r: welcome.player.respawnIn };
+    this.meAt = Date.now();
     return welcome;
   }
 
@@ -127,6 +215,23 @@ const TEST_PICKUPS = [
   [2, 15],
   [-2, 15],
   [12, 12],
+  [14, 12],
+  [-14, 12],
+  [4, 18],
+];
+
+// A handful of real spawn points near the middle, used only by the bots test so the fight starts quickly.
+const BOT_SPAWNS = [
+  [0, 14],
+  [14, 0],
+  [-14, 0],
+  [0, -14],
+  [28, -28],
+  [-28, 28],
+  [28, 30],
+  [-30, -28],
+  [44, 14],
+  [-44, -16],
 ];
 
 function segmentHitsBox(x1, z1, x2, z2, x, z, w, d) {
@@ -179,7 +284,246 @@ async function walkTo(client, x, z, { timeout = 8000, stopAt = 0.7 } = {}) {
   return false;
 }
 
+// ------------------------------------------------------------------ Layout and collision checks (shared world data)
+
+function layoutChecks() {
+  console.log('Armory Yard layout and collision test (spawns, gaps, slide, unstuck)');
+
+  // Arena is big and the middle is open for fights.
+  const side = ARENA.xMax - ARENA.xMin;
+  assert.ok(side >= 150, `arena should be at least 150 units wide, got ${side}`);
+  assert.equal(balance.version, 4);
+  assert.ok(PLAYER_R <= 0.45, `player collision radius should be small, got ${PLAYER_R}`);
+  for (let ring = 4; ring <= 8; ring += 1) {
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      assert.equal(pointBlocked(Math.cos(a) * ring, Math.sin(a) * ring, 0, OBS), false, 'centre plaza must be open');
+    }
+  }
+  pass(`arena is ${side} x ${side} units with an open centre (clear ring up to 8 units)`);
+
+  // Every spawn point is open ground with room to move.
+  for (const [x, z] of balance.spawns) {
+    assert.ok(isFree(x, z, PLAYER_R + 0.5, OBS, ARENA), `spawn ${x},${z} must be clear of obstacles and inside the arena`);
+  }
+  assert.ok(balance.spawns.length >= 16, 'the big arena has plenty of spawn points');
+  pass(`all ${balance.spawns.length} spawn points are in open ground (at least 0.9 units clear of every prop)`);
+
+  // Wall lines have real gaps (no sealed pockets, lanes at least 12 units wide).
+  const wallAt = (x, z) => OBS.find((o) => o.kind === 'wall' && Math.abs(o.x - x) < 0.01 && Math.abs(o.z - z) < 0.01);
+  const northL = wallAt(-11, -34);
+  const northR = wallAt(11, -34);
+  assert.ok(northL && northR, 'north gate walls exist');
+  const northGap = northR.x - northR.w / 2 - (northL.x + northL.w / 2);
+  assert.ok(northGap >= 10, `north gate gap should be wide, got ${northGap}`);
+  const southL = wallAt(-11, 38);
+  const southR = wallAt(11, 38);
+  const southGap = southR.x - southR.w / 2 - (southL.x + southL.w / 2);
+  assert.ok(southGap >= 10, `south gate gap should be wide, got ${southGap}`);
+  const eastT = OBS.find((o) => o.kind === 'wall' && o.x === 38 && o.z === -22);
+  const eastB = OBS.find((o) => o.kind === 'wall' && o.x === 38 && o.z === 22);
+  const eastGap = eastB.z - eastB.d / 2 - (eastT.z + eastT.d / 2);
+  assert.ok(eastGap >= 20, `east gap should be wide, got ${eastGap}`);
+  pass(`walls leave wide lanes: north gate ${northGap}, south gate ${southGap}, east gap ${eastGap} units`);
+
+  // Slide: walk diagonally into the long east wall; the circle stops at its face but keeps sliding along it.
+  const wall = { x: 38, z: -22, w: 1.4, d: 16, h: 3.4, kind: 'wall' };
+  const faceX = wall.x - wall.w / 2 - PLAYER_R;
+  const pos = { x: 31, z: -24 };
+  const dir = { x: Math.SQRT1_2, z: -Math.SQRT1_2 };
+  const dt = 1 / 60;
+  let touched = false;
+  let maxX = -Infinity;
+  for (let step = 0; step < 180; step++) {
+    const next = { x: pos.x + dir.x * balance.moveSpeed * dt, z: pos.z + dir.z * balance.moveSpeed * dt };
+    resolveCircle(next, PLAYER_R, OBS, ARENA, 4);
+    pos.x = next.x;
+    pos.z = next.z;
+    assert.equal(pointBlocked(pos.x, pos.z, PLAYER_R - 0.02, OBS), false, 'player circle never sinks into a wall');
+    if (pos.z > wall.z - wall.d / 2 - 0.1 && pos.z < wall.z + wall.d / 2 + 0.1) {
+      maxX = Math.max(maxX, pos.x);
+      if (Math.abs(pos.x - faceX) < 0.05) touched = true;
+    }
+  }
+  assert.ok(touched, 'the player reached the wall face');
+  assert.ok(maxX <= faceX + 0.02, `player never pushed through the wall (max x ${maxX.toFixed(2)}, face ${faceX.toFixed(2)})`);
+  assert.ok(pos.z < -32, `player slid along the wall instead of stopping (ended at z ${pos.z.toFixed(2)})`);
+  pass(`diagonal walk into a wall slides along it: stopped at x=${maxX.toFixed(2)} and kept moving to z=${pos.z.toFixed(2)}`);
+
+  // Corner: pushing into the arena corner leaves the player on the boundary, never outside.
+  const corner = { x: ARENA.xMax - 3, z: ARENA.zMin + 3 };
+  for (let step = 0; step < 120; step++) {
+    corner.x += 0.09;
+    corner.z -= 0.09;
+    resolveCircle(corner, PLAYER_R, OBS, ARENA, 4);
+  }
+  assert.ok(corner.x <= ARENA.xMax - PLAYER_R + 1e-6 && corner.z >= ARENA.zMin + PLAYER_R - 1e-6);
+  assert.ok(corner.x > ARENA.xMax - PLAYER_R - 0.01 && corner.z < ARENA.zMin + PLAYER_R + 0.01, 'player stays pressed in the corner, not bounced away');
+  pass('pushing into a corner keeps the player on the boundary, never trapped outside');
+
+  // Unstuck: a player placed inside a ruin or wall is moved to the nearest free spot.
+  for (const [x, z] of [
+    [56, -10],
+    [38, -22],
+    [0, 0],
+  ]) {
+    const p = resolveCircle({ x, z }, PLAYER_R, OBS, ARENA, 4);
+    assert.ok(isFree(p.x, p.z, PLAYER_R - 1e-3, OBS, ARENA), `resolveCircle must free a player placed at ${x},${z}`);
+    const moved = Math.hypot(p.x - x, p.z - z);
+    assert.ok(moved < 6, `unstuck moves to a nearby spot, moved ${moved.toFixed(2)}`);
+  }
+  pass('player placed inside an obstacle is moved to the nearest free spot');
+}
+
+// ------------------------------------------------------------------ Latency + packet loss simulation (real server, delayed socket)
+
+async function latencyCheck(url) {
+  console.log('\nArmory Yard latency test (150 ms round trip, 10% input loss, client prediction)');
+
+  const ONE_WAY = 75; // ms each way → 150 ms round trip
+  const LOSS = 0.1;
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    ws.once('open', resolve);
+    ws.once('error', reject);
+  });
+  let meAlive = false;
+  let lastAck = null;
+  const acks = [];
+  const sendDelayed = (obj, drop = false) => {
+    if (drop) return false;
+    setTimeout(() => {
+      if (ws.readyState === 1) ws.send(JSON.stringify(obj));
+    }, ONE_WAY);
+    return true;
+  };
+  ws.on('message', (data) => {
+    const m = JSON.parse(data.toString());
+    if (m.t === 'welcome') meAlive = true;
+    if (m.t === 'me') {
+      setTimeout(() => {
+        if (m.a === 1) acks.push(m);
+      }, ONE_WAY);
+    }
+  });
+  sendDelayed({ t: 'join', name: 'Laggy', weapon: 'rings', room: 'latency-yard' });
+  for (let i = 0; i < 100 && acks.length === 0; i++) await sleep(30);
+  assert.ok(meAlive && acks.length > 0, 'delayed client joined and got its first ack');
+
+  const start = acks[0];
+  const pos = { x: start.x, z: start.z };
+  const predictor = new Predictor();
+  predictor.reset(pos.x, pos.z);
+  let seq = 0;
+  let lastSent = 0;
+  let sendAcc = 0.05;
+  let ackIdx = 0;
+  let dropped = 0;
+  let sent = 0;
+  let frames = 0;
+  let maxExcess = 0; // biggest single-frame step above the normal walking step
+  let prev = { x: pos.x, z: pos.z };
+
+  const stepFrame = async (mx, my, dt) => {
+    // 1. Immediate local movement from input, with the same shared collision as the server.
+    const next = { x: pos.x + mx * balance.moveSpeed * dt, z: pos.z + my * balance.moveSpeed * dt };
+    resolveCircle(next, PLAYER_R, OBS, ARENA, 4);
+    pos.x = next.x;
+    pos.z = next.z;
+    // 2. Ease any pending server correction over the next frames.
+    const corr = predictor.step(dt);
+    if (corr.dx !== 0 || corr.dz !== 0) {
+      const c = { x: pos.x + corr.dx, z: pos.z + corr.dz };
+      resolveCircle(c, PLAYER_R, OBS, ARENA, 4);
+      pos.x = c.x;
+      pos.z = c.z;
+    }
+    predictor.noteFrame(lastSent, pos.x, pos.z);
+    // 3. Steady 20 Hz input stream with packet loss; each input carries its sequence number.
+    sendAcc += dt;
+    if (sendAcc >= 0.05) {
+      sendAcc -= 0.05;
+      seq++;
+      lastSent = seq;
+      sent++;
+      if (!sendDelayed({ t: 'input', s: seq, mx: Math.round(mx * 1000) / 1000, my: Math.round(my * 1000) / 1000, ax: 1, az: 0 }, Math.random() < LOSS)) {
+        dropped++;
+      }
+    }
+    // 4. Server acknowledgements arrive 75 ms late: reconcile.
+    while (ackIdx < acks.length) {
+      const a = acks[ackIdx++];
+      lastAck = a;
+      const res = predictor.onAck(a.s, a.x, a.z);
+      if (res.snap) {
+        // A real teleport would snap here; in normal walking this must never happen.
+        pos.x = res.snapX;
+        pos.z = res.snapZ;
+        predictor.reset(pos.x, pos.z);
+      }
+    }
+    const stepLen = Math.hypot(pos.x - prev.x, pos.z - prev.z);
+    prev = { x: pos.x, z: pos.z };
+    maxExcess = Math.max(maxExcess, stepLen - balance.moveSpeed * dt);
+    frames++;
+    await sleep(16);
+  };
+
+  // Walk a 3.6 s course: diagonal, turn, stop, then walk again. One extra frame after each to keep the clock steady.
+  const t0 = Date.now();
+  let last = Date.now();
+  while (Date.now() - t0 < 3600) {
+    const now = Date.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+    last = now;
+    const t = now - t0;
+    let mx = 0.8;
+    let my = 0.6;
+    if (t < 1100) {
+      mx = 0.8;
+      my = 0.6;
+    } else if (t < 2100) {
+      mx = -0.6;
+      my = 0.8;
+    } else if (t < 2600) {
+      mx = 0;
+      my = 0;
+    } else {
+      mx = 0.6;
+      my = -0.8;
+    }
+    await stepFrame(mx, my, dt);
+  }
+  // Stop and let the last inputs and acks drain so the eased correction can settle.
+  const settleStart = Date.now();
+  let lastSettle = Date.now();
+  while (Date.now() - settleStart < 900) {
+    const now = Date.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastSettle) / 1000));
+    lastSettle = now;
+    await stepFrame(0, 0, dt);
+  }
+
+  assert.ok(frames >= 120, `expected many frames, got ${frames}`);
+  assert.ok(sent >= 55, `input stream should be steady at about 20 Hz, sent ${sent}`);
+  assert.ok(dropped >= 2, `packet loss should have dropped a few inputs, dropped ${dropped}`);
+  assert.ok(ackIdx >= 20, `expected many acks, got ${ackIdx}`);
+  assert.ok(lastAck, 'got a final server ack');
+  const finalError = Math.hypot(pos.x - lastAck.x, pos.z - lastAck.z);
+  assert.ok(finalError < 0.45, `prediction should settle close to the server position, off by ${finalError.toFixed(2)}`);
+  assert.equal(predictor.snaps, 0, 'no hard snaps while walking with 150 ms latency');
+  assert.ok(maxExcess < 0.12, `no visible jumps: worst frame step was ${maxExcess.toFixed(3)} units above normal walking`);
+  const travelled = Math.hypot(pos.x - start.x, pos.z - start.z);
+  assert.ok(travelled > 2, `the local player should still move freely, travelled ${travelled.toFixed(2)}`);
+  pass(
+    `150 ms latency + ${Math.round(LOSS * 100)}% input loss: ${frames} frames, ${dropped}/${sent} inputs dropped, ${predictor.corrections} eased corrections, 0 snaps, worst extra step ${maxExcess.toFixed(3)} units, final gap ${finalError.toFixed(2)}`,
+  );
+  ws.close();
+}
+
 async function main() {
+  layoutChecks();
+
   // ------------------------------------------------------------------ Server A: bots off
   const server = await startServer({
     port: 0,
@@ -194,7 +538,7 @@ async function main() {
   const clients = [];
 
   try {
-    console.log('Armory Yard multiplayer test (bots off: combat, swapping, pickups)');
+    console.log('\nArmory Yard multiplayer test (bots off: combat, swapping, pickups)');
 
     // 1. Join two clients into the same room.
     const a = new Client(url, 'Alpha', 'rings', room);
@@ -276,6 +620,7 @@ async function main() {
       },
       { timeout: 2500, label: 'A rings cooldown' },
     );
+    await sleep(70); // the test timer estimate can reach 0 a few ms before the server cooldown does
     const stateBeforeBlocked = a.latestState();
     const aimB = stateBeforeBlocked.players.find((p) => p.id === b.id);
     assert.equal(aimB.hp, 40);
@@ -458,6 +803,7 @@ async function main() {
       },
       { timeout: 2500, label: 'A gauntlet ready to swap' },
     );
+    await sleep(70);
     const sinceSnapA = a.messages.length;
     a.send({ t: 'attack', aimX: a.latestState().players.find((p) => p.id === a.id).x + 1, aimZ: a.latestState().players.find((p) => p.id === a.id).z, charge: 0 });
     await a.waitFor((m) => m.t === 'fx' && m.k === 'snap' && m.by === a.id, { label: 'gauntlet snap', since: sinceSnapA });
@@ -478,7 +824,7 @@ async function main() {
       const d = Math.hypot(pk.x - meNow.x, pk.z - meNow.z);
       if (d > 0.2 && d < bestPickup) {
         let blocked = false;
-        for (const o of balance.obstacles) {
+        for (const o of OBS) {
           if (segmentHitsBox(meNow.x, meNow.z, pk.x, pk.z, o.x, o.z, o.w + 1.3, o.d + 1.3)) {
             blocked = true;
             break;
@@ -515,8 +861,6 @@ async function main() {
     const stateAfterPickup = await a.waitState(
       (s) => {
         const pa = a.me(s);
-        const pe = s.players.find((p) => p.id === e.id);
-        void pe;
         return pa && pa.cds[4] < cdBefore - 1800;
       },
       { timeout: 1500, label: 'gauntlet cooldown cut' },
@@ -534,9 +878,52 @@ async function main() {
     assert.equal(health.bots, 0);
     pass('health endpoint responds with live player count and bot count');
 
+    // ------------------------------------------------------------------ Server C: live slide against a wall, latency, bots
+    // 13. Live slide test: walk diagonally into the long east wall (x=38, z -30..-14) and keep sliding along it.
+    const slideServer = await startServer({ port: 0, host: '127.0.0.1', dev: false, bots: false, spawns: [[31, -24]], pickupSpots: TEST_PICKUPS });
+    const slide = new Client(`ws://127.0.0.1:${slideServer.port}/ws`, 'Slider', 'rings', 'slide-yard');
+    try {
+      await slide.join();
+      const st0 = await slide.waitState((s) => s.players.length === 1, { label: 'slider joined' });
+      const p0 = slide.me(st0);
+      assert.ok(Math.abs(p0.x - 31) < 0.05 && Math.abs(p0.z + 24) < 0.05, 'slider spawns at its pinned open spawn');
+      const samples = [];
+      for (let i = 0; i < 32; i++) {
+        // Keep steering like the real client does (a player stops moving 1.6 s after the last input).
+        slide.send({ t: 'input', mx: 0.7071, my: -0.7071, ax: 1, az: 0 });
+        await sleep(90);
+        const s = slide.latestState();
+        const me = slide.me(s);
+        if (!me) continue;
+        samples.push({ x: me.x, z: me.z });
+        assert.equal(pointBlocked(me.x, me.z, PLAYER_R - 0.03, OBS), false, `live player at ${me.x},${me.z} must never be inside a wall`);
+      }
+      slide.send({ t: 'input', mx: 0, my: 0, ax: 1, az: 0 });
+      const end = samples[samples.length - 1];
+      const alongWall = samples.filter((p) => p.z > -30 && p.z < -26);
+      assert.ok(alongWall.length >= 3, 'slider touched the wall face');
+      const maxAlongX = Math.max(...alongWall.map((p) => p.x));
+      assert.ok(maxAlongX <= 37.3 - PLAYER_R + 0.05, `slider stayed outside the wall face (max x ${maxAlongX.toFixed(2)})`);
+      assert.ok(samples.some((p) => p.z < -30.5), 'slider passed the end of the wall');
+      assert.ok(end.z < -32, `slider kept moving along the wall instead of stopping dead (ended at z ${end.z.toFixed(2)})`);
+      assert.ok(Math.abs(end.x - 31) > 1, 'slider actually moved');
+      pass(`live slide: walked into the east wall, stopped at x=${maxAlongX.toFixed(2)} and slid on to z=${end.z.toFixed(2)} in 3s`);
+    } finally {
+      slide.close();
+      await slideServer.close();
+    }
+
+    // 14. Latency + packet loss test on a dedicated open spawn.
+    const latencyServer = await startServer({ port: 0, host: '127.0.0.1', dev: false, bots: false, spawns: [[0, 14]], pickupSpots: TEST_PICKUPS });
+    try {
+      await latencyCheck(`ws://127.0.0.1:${latencyServer.port}/ws`);
+    } finally {
+      await latencyServer.close();
+    }
+
     // ------------------------------------------------------------------ Server B: bots on
     console.log('\nArmory Yard bots test (bots on: solo player, bots move, fight and respawn)');
-    const botServer = await startServer({ port: 0, host: '127.0.0.1', dev: false, bots: true });
+    const botServer = await startServer({ port: 0, host: '127.0.0.1', dev: false, bots: true, spawns: BOT_SPAWNS });
     const botUrl = `ws://127.0.0.1:${botServer.port}/ws`;
     const solo = new Client(botUrl, 'Solo', 'rings', 'solo-yard');
     clients.push(solo);
@@ -557,7 +944,7 @@ async function main() {
       // Bots walk toward the player and attack.
       const sinceBotFx = solo.messages.length;
       const botFx = await solo.waitFor((m) => m.t === 'fx' && botIds.has(m.by), {
-        timeout: 14000,
+        timeout: 18000,
         label: 'a bot attacks',
         since: sinceBotFx,
       });
@@ -587,7 +974,7 @@ async function main() {
       };
       solo.listeners.add(killListener);
       const fightStart = Date.now();
-      while (!killMsg && Date.now() - fightStart < 45000) {
+      while (!killMsg && Date.now() - fightStart < 60000) {
         const st = solo.latestState();
         if (!st) {
           await sleep(60);
@@ -633,7 +1020,7 @@ async function main() {
         await sleep(65);
       }
       solo.listeners.delete(killListener);
-      assert.ok(killMsg, 'the solo player should land a kill on a bot within 45s');
+      assert.ok(killMsg, 'the solo player should land a kill on a bot within 60s');
       assert.ok(botIds.has(killMsg.victim.id));
       assert.ok(killMsg.weapon);
       pass(`solo player killed ${killMsg.victim.name} with ${killMsg.weapon}`);
