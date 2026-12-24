@@ -6,9 +6,13 @@ Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Every 
 
 ## Play now
 
+**Live:** https://marvel-weapons-io.onrender.com/
+
+The game runs on Render's free plan with HTTPS and WebSockets (`wss://marvel-weapons-io.onrender.com/ws`). The free plan sleeps after 15 minutes without visitors, so the first open can take 30 to 60 seconds. Add `?room=your-room` to the link to open a private room.
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/mohammadHarrisBin/marvel-weapons-io)
 
-The public live URL is not up yet. This repo is ready for Render: click the button above, sign in with GitHub, and apply the blueprint in [`render.yaml`](render.yaml). Render then gives you a permanent `https://<name>.onrender.com` URL with HTTPS and WebSockets (`wss://<name>.onrender.com/ws`). The free plan sleeps after 15 minutes without visitors, so the first load can take 30 to 60 seconds.
+To host your own copy, click the button above, sign in with GitHub, and apply the blueprint in [`render.yaml`](render.yaml).
 
 ## Screenshots
 
@@ -104,7 +108,7 @@ It checks joining, room isolation, seeing each other, server-authoritative movem
 
 1. Open the [Render Blueprint page](https://render.com/deploy?repo=https://github.com/mohammadHarrisBin/marvel-weapons-io) and sign in with GitHub (the repo is already public).
 2. Allow Render to see `mohammadHarrisBin/marvel-weapons-io`, then click **Apply** to use [`render.yaml`](render.yaml).
-3. Render runs `npm ci && npm run build` and `npm start`, checks `/health`, and gives you a public `https://<name>.onrender.com` URL with WebSocket support.
+3. Render runs `npm ci && npm run build` and `npm start`, checks `/health`, and serves the app at `https://marvel-weapons-io.onrender.com/` with WebSocket support.
 
 The free plan sleeps after 15 minutes without visitors, so the first load can take 30 to 60 seconds.
 
@@ -156,4 +160,4 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 ## Notes
 
 - Fan-made project. No copyrighted art, models, audio files, logos or paid services are included.
-- The temp public tunnel is only for a quick phone test. Deploy with Render or Docker for a link you can keep.
+- Live site: https://marvel-weapons-io.onrender.com/ (Render free plan, `render.yaml`). Health check: https://marvel-weapons-io.onrender.com/health.
