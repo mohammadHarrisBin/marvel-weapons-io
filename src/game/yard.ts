@@ -328,12 +328,25 @@ function mergeStatic(scene: THREE.Scene, isDynamic: (o: THREE.Object3D) => boole
     const out = new THREE.Mesh(merged, list[0].material as THREE.Material);
     out.renderOrder = list[0].renderOrder;
     out.name = 'merged-static';
+    merged.computeBoundingSphere();
+    out.matrixAutoUpdate = false;
     scene.add(out);
     for (const m of list) {
       m.parent?.remove(m);
       (m.geometry as THREE.BufferGeometry).dispose();
     }
   }
+  // Round 9: every remaining static mesh freezes its matrix and gets a bounding sphere.
+  scene.updateMatrixWorld(true);
+  scene.traverse((o) => {
+    if (isDynamic(o)) return;
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || (o as THREE.InstancedMesh).isInstancedMesh || (o as THREE.SkinnedMesh).isSkinnedMesh) return;
+    m.updateMatrix();
+    m.matrixAutoUpdate = false;
+    const g = m.geometry as THREE.BufferGeometry;
+    if (g && !g.boundingSphere) g.computeBoundingSphere();
+  });
 }
 
 /**
@@ -952,7 +965,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         lamp.add(cap);
         lamp.position.set(x, yTop - sag - 0.85, z);
         scene.add(lamp);
-        lanterns.push({ mesh: lamp, phase: row * 1.4 + i * 0.7, amp: 0.12 });
       }
       // rope
       const rope = new THREE.Mesh(ropeGeo, cordMat);
@@ -1163,7 +1175,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     if (o) o.traverse((c) => dynamicSet.add(c));
   };
   for (const sw of swayers) markDynamic(sw.mesh);
-  for (const ln of lanterns) markDynamic(ln.mesh);
   for (const bm of beams) markDynamic(bm.mesh);
   for (const sp of spinners) markDynamic(sp.mesh);
   markDynamic(floatingRock);
@@ -1181,10 +1192,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     for (const s of swayers) {
       s.mesh.rotation.x = s.baseRot + Math.sin(t * 1.35 + s.phase) * s.amount + Math.sin(t * 2.7 + s.phase * 1.7) * s.amount * 0.35;
       s.mesh.rotation.z = Math.sin(t * 0.9 + s.phase * 1.3) * s.amount * 0.4;
-    }
-    for (const l of lanterns) {
-      l.mesh.rotation.z = Math.sin(t * 1.5 + l.phase) * l.amp;
-      l.mesh.rotation.x = Math.cos(t * 1.2 + l.phase) * l.amp * 0.6;
     }
     for (const b of beams) {
       const pulse = 0.75 + 0.25 * Math.sin(t * 2.2 + b.phase);

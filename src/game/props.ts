@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makeGlowSprite } from './fx';
 import { ironTexture, metalTexture, runeRingTexture, shadowTexture, stoneTexture, woodTexture } from './textures';
 import { HeroRig, cloneProp, type PickedHero, type LoadedHair, type HairKey } from './assets';
@@ -468,6 +469,63 @@ function beveledBox(w: number, h: number, d: number, bevel = 0.03, material?: TH
   return new THREE.Mesh(geo, material);
 }
 
+/**
+ * Round 9: merge a weapon's direct opaque standard-material parts by material into a
+ * few meshes. Sub-groups (sparks, glows), sprites, transparent/additive parts and
+ * meshes listed in `keep` (animated or referenced by the game) stay as they are.
+ * A 15-19 mesh weapon drops to 2-4 draw calls this way.
+ */
+export function compactWeaponGroup(group: THREE.Group, keep?: Set<THREE.Object3D>): void {
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const buckets = new Map<string, { mat: THREE.Material; meshes: THREE.Mesh[] }>();
+  for (const c of group.children) {
+    const m = c as THREE.Mesh;
+    if (!m.isMesh || (m as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) continue;
+    if (m.children.length > 0 || keep?.has(m)) continue;
+    const mat = m.material as THREE.Material;
+    if (Array.isArray(m.material) || !mat || (mat as THREE.MeshBasicMaterial).isMeshBasicMaterial) continue;
+    if ((mat as THREE.ShaderMaterial).isShaderMaterial || mat.transparent) continue;
+    if (mat.side === THREE.DoubleSide) continue;
+    const g = m.geometry as THREE.BufferGeometry;
+    if (!g || !g.attributes.position || !g.attributes.normal) continue;
+    const key = `${mat.uuid}|${m.renderOrder}|${g.index ? 'i' : 'n'}|${g.attributes.uv ? 'u' : 'x'}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = { mat, meshes: [] };
+      buckets.set(key, b);
+    }
+    b.meshes.push(m);
+  }
+  for (const b of buckets.values()) {
+    if (b.meshes.length < 2) continue;
+    const geos: THREE.BufferGeometry[] = [];
+    for (const m of b.meshes) {
+      const src = m.geometry as THREE.BufferGeometry;
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      m.updateMatrixWorld(true);
+      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
+      const clean = new THREE.BufferGeometry();
+      clean.setAttribute('position', g.attributes.position);
+      clean.setAttribute('normal', g.attributes.normal);
+      if (g.attributes.uv) clean.setAttribute('uv', g.attributes.uv);
+      g.dispose();
+      geos.push(clean);
+    }
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) continue;
+    const out = new THREE.Mesh(merged, b.mat);
+    out.renderOrder = b.meshes[0].renderOrder;
+    out.frustumCulled = false;
+    for (const m of b.meshes) {
+      m.parent?.remove(m);
+      (m.geometry as THREE.BufferGeometry).dispose();
+    }
+    group.add(out);
+  }
+}
+
 export interface MjolnirModel {
   group: THREE.Group;
   head: THREE.Group;
@@ -599,6 +657,7 @@ export function createMjolnir(): MjolnirModel {
   head.add(stud);
   const glow = makeGlowSprite('#62d7ff', 1.6, 0.55);
   head.add(glow);
+  compactWeaponGroup(group, new Set<THREE.Object3D>([head, glow]));
   return { group, head, glow, glowMat: glow.material as THREE.SpriteMaterial, runeMat };
 }
 
@@ -794,6 +853,7 @@ export function createGauntlet(): GauntletModel {
     collet.position.set(x, y, z - 0.035);
     group.add(collet);
   });
+  compactWeaponGroup(group);
   return { group, gemMats, goldMat };
 }
 
@@ -852,7 +912,9 @@ export function createRepulsor(asset?: THREE.Group | null): RepulsorModel {
     const strip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.26, 0.02), stripMat);
     strip.position.set(0, -0.2, 0.235);
     group.add(strip);
-    return { group, palm, palmMat, palmGlow, stripMat };
+    compactWeaponGroup(group, new Set<THREE.Object3D>([palm, palmGlow]));
+    compactWeaponGroup(group, new Set<THREE.Object3D>([palm, palmGlow]));
+  return { group, palm, palmMat, palmGlow, stripMat };
   }
 
   // Procedural fallback: red and gold forearm cannon.
@@ -977,6 +1039,7 @@ export function createSlingRing(): SlingRingModel {
   const glow = makeGlowSprite('#ff8a3a', 1.0, 0.65);
   glow.position.z = 0.05;
   group.add(glow);
+  compactWeaponGroup(group, new Set<THREE.Object3D>([glow]));
   return { group, ringMat, glow, sparks };
 }
 
@@ -1073,6 +1136,7 @@ export function createStaff(): StaffModel {
     stud.position.y = y;
     group.add(stud);
   }
+  compactWeaponGroup(group, new Set<THREE.Object3D>([glow, ring]));
   return { group, gemMat, glow, ring };
 }
 

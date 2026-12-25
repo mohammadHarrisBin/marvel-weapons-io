@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import balance from '../../shared/balance.json';
 import { playerObstacles, resolveCircle as resolveWorldCircle } from '../../shared/world.mjs';
 import { Predictor } from '../../shared/netcode.mjs';
@@ -168,6 +169,8 @@ interface Actor {
   orbitGroup: THREE.Group;
   orbitRings: { mesh: THREE.Mesh; phase: number }[];
   orbitMat: THREE.MeshStandardMaterial;
+  lod: number;
+  sil: THREE.Sprite;
   blockDome: THREE.Group;
   domeMat: THREE.MeshBasicMaterial;
   domeWireMat: THREE.MeshBasicMaterial;
@@ -289,11 +292,7 @@ interface PickupInst {
   id: string;
   x: number;
   z: number;
-  group: THREE.Group;
-  core: THREE.Mesh;
-  ring: THREE.Mesh;
-  glow: THREE.Sprite;
-  beam: THREE.Mesh;
+  slot: number;
   active: boolean;
   readyAt: number;
   phase: number;
@@ -439,6 +438,17 @@ export class ArenaClient {
   private swapOptimisticUntil = 0;
   private botCount = 0;
   private pickups = new Map<string, PickupInst>();
+  private pickupSlot = 0;
+  private pkBanks: THREE.InstancedMesh[] = [];
+  private pkDummy = new THREE.Object3D();
+  private pkShown: boolean[] = [];
+  private readonly perfMode: boolean;
+  private basePixelRatio = 1;
+  private resScale = 1;
+  private lastFrameMs = 0;
+  private resSamples: { t: number; ms: number }[] = [];
+  private lastResAdj = 0;
+  private silTexCache = new Map<string, THREE.CanvasTexture>();
   private optimisticUntil: Record<WeaponId, number> = emptyCooldowns();
   private cdDisplayMax = W.rings.cooldownMs;
   private lastHudEmit = -1;
@@ -463,7 +473,7 @@ export class ArenaClient {
   private timers: { at: number; fn: () => void }[] = [];
 
   // Shared geometry/materials
-  private orbitGeo!: THREE.TorusGeometry;
+  private orbitGeo!: THREE.BufferGeometry;
   private orbitHaloMat!: THREE.SpriteMaterial;
   private ringShotGeo!: THREE.TorusGeometry;
   private ringShotMat!: THREE.MeshStandardMaterial;
@@ -557,9 +567,10 @@ export class ArenaClient {
   private pingSentAt = 0;
   private lastPingAt = 0;
 
-  constructor(canvas: HTMLCanvasElement, cb: ArenaCallbacks) {
+  constructor(canvas: HTMLCanvasElement, cb: ArenaCallbacks, opts: { perfMode?: boolean } = {}) {
     this.canvas = canvas;
     this.cb = cb;
+    this.perfMode = !!opts.perfMode;
     this.isMobile = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 820;
     this.touchMode = this.isMobile;
     this.setupScene();
@@ -907,8 +918,17 @@ export class ArenaClient {
     this.serverCds = emptyCooldowns();
     this.swapRemaining = 0;
     this.swapOptimisticUntil = 0;
-    for (const pk of this.pickups.values()) this.scene.remove(pk.group);
     this.pickups.clear();
+    this.pickupSlot = 0;
+    for (const m of this.pkBanks) {
+      this.pkDummy.scale.setScalar(0);
+      this.pkDummy.position.set(0, -50, 0);
+      this.pkDummy.rotation.set(0, 0, 0);
+      this.pkDummy.updateMatrix();
+      for (let i = 0; i < 24; i++) m.setMatrixAt(i, this.pkDummy.matrix);
+      m.instanceMatrix.needsUpdate = true;
+    }
+    this.pkShown = [];
     this.leaderboard = [];
     this.playerCount = 0;
     this.botCount = 0;
@@ -1195,64 +1215,22 @@ export class ArenaClient {
 
   // ------------------------------------------------------------ Lightning pickups
 
+  private hidePickupSlot(slot: number): void {
+    if (slot < 0 || slot >= 24) return;
+    this.pkDummy.position.set(0, -50, 0);
+    this.pkDummy.rotation.set(0, 0, 0);
+    this.pkDummy.scale.setScalar(0);
+    this.pkDummy.updateMatrix();
+    for (const m of this.pkBanks) m.setMatrixAt(slot, this.pkDummy.matrix);
+  }
+
+  /** Lightning pickups are data only now: all of them draw through four instanced meshes. */
   private addPickup(id: string, x: number, z: number, active: boolean): void {
-    const group = new THREE.Group();
-    group.position.set(x, 0, z);
-    const core = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.36, 0),
-      new THREE.MeshBasicMaterial({ color: '#fff3c4', toneMapped: false }),
-    );
-    core.position.y = 1.3;
-    group.add(core);
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.64, 0.05, 6, 20),
-      new THREE.MeshBasicMaterial({
-        color: '#ffd166',
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    ring.position.y = 1.3;
-    ring.rotation.x = Math.PI / 2;
-    group.add(ring);
-    const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.07, 0.4, 5.6, 6, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: '#ffd166',
-        transparent: true,
-        opacity: 0.16,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      }),
-    );
-    beam.position.y = 2.8;
-    group.add(beam);
-    const glow = makeGlowSprite('#ffd166', 2.8, 0.7);
-    glow.position.y = 1.3;
-    group.add(glow);
-    const floorRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.86, 28),
-      new THREE.MeshBasicMaterial({
-        color: '#ffd166',
-        transparent: true,
-        opacity: 0.5,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      }),
-    );
-    floorRing.rotation.x = -Math.PI / 2;
-    floorRing.position.y = 0.07;
-    group.add(floorRing);
-    group.visible = active;
-    this.scene.add(group);
-    this.pickups.set(id, { id, x, z, group, core, ring, glow, beam, active, readyAt: 0, phase: Math.random() * 10 });
+    const slot = this.pickupSlot < 24 ? this.pickupSlot++ : 0;
+    this.pkShown[slot] = false;
+    this.hidePickupSlot(slot);
+    this.pickups.set(id, { id, x, z, slot, active, readyAt: 0, phase: Math.random() * 10 });
+    for (const m of this.pkBanks) m.instanceMatrix.needsUpdate = true;
   }
 
   private setInitialPickups(list: MapPickup[]): void {
@@ -1284,7 +1262,9 @@ export class ArenaClient {
         this.audio.pickup();
       }
       pk.active = false;
-      pk.group.visible = false;
+      this.hidePickupSlot(pk.slot);
+      this.pkShown[pk.slot] = false;
+      for (const m of this.pkBanks) m.instanceMatrix.needsUpdate = true;
       pk.readyAt = this.elapsed + (ev.respawnMs ?? PICK.respawnMs) / 1000;
     }
     if (ev.by === this.myId) {
@@ -1305,27 +1285,49 @@ export class ArenaClient {
     pk.x = x;
     pk.z = z;
     pk.active = true;
-    pk.group.position.set(x, 0, z);
-    pk.group.visible = true;
     this.glowFx(new THREE.Vector3(x, 1.2, z), '#ffd166', 0.3, 3.2, 0.45, 0.8);
   }
 
-  private updatePickups(dt: number): void {
+  private updatePickups(_dt: number): void {
     const t = this.elapsed;
+    const d = this.pkDummy;
+    let dirty = false;
     for (const pk of this.pickups.values()) {
+      const i = pk.slot;
       if (!pk.active) {
-        if (pk.group.visible) pk.group.visible = false;
+        if (this.pkShown[i]) {
+          this.hidePickupSlot(i);
+          this.pkShown[i] = false;
+          dirty = true;
+        }
         continue;
       }
-      pk.core.position.y = 1.3 + Math.sin(t * 2.3 + pk.phase) * 0.17;
-      pk.core.rotation.y += dt * 1.7;
-      pk.ring.position.y = pk.core.position.y;
-      pk.ring.rotation.x = Math.PI / 2 + Math.sin(t * 1.3 + pk.phase) * 0.45;
-      pk.ring.rotation.z += dt * 0.9;
-      const pulse = 0.5 + 0.5 * Math.sin(t * 4 + pk.phase);
-      (pk.glow.material as THREE.SpriteMaterial).opacity = 0.55 + 0.25 * pulse;
-      (pk.beam.material as THREE.MeshBasicMaterial).opacity = 0.1 + 0.1 * pulse;
+      this.pkShown[i] = true;
+      dirty = true;
+      const cy = 1.3 + Math.sin(t * 2.3 + pk.phase) * 0.17;
+      // Core (spinning octahedron).
+      d.position.set(pk.x, cy, pk.z);
+      d.rotation.set(0, t * 1.7 + pk.phase, 0);
+      d.scale.setScalar(1);
+      d.updateMatrix();
+      this.pkBanks[0].setMatrixAt(i, d.matrix);
+      // Ring.
+      d.position.set(pk.x, cy, pk.z);
+      d.rotation.set(Math.PI / 2 + Math.sin(t * 1.3 + pk.phase) * 0.45, 0, t * 0.9 + pk.phase);
+      d.updateMatrix();
+      this.pkBanks[1].setMatrixAt(i, d.matrix);
+      // Beam.
+      d.position.set(pk.x, 2.8, pk.z);
+      d.rotation.set(0, 0, 0);
+      d.updateMatrix();
+      this.pkBanks[2].setMatrixAt(i, d.matrix);
+      // Floor ring.
+      d.position.set(pk.x, 0.07, pk.z);
+      d.rotation.set(-Math.PI / 2, 0, 0);
+      d.updateMatrix();
+      this.pkBanks[3].setMatrixAt(i, d.matrix);
     }
+    if (dirty) for (const m of this.pkBanks) m.instanceMatrix.needsUpdate = true;
   }
 
   // ------------------------------------------------------------ Scene and actors
@@ -1359,7 +1361,61 @@ export class ArenaClient {
       this.fxLights.push({ light, remaining: 0, life: 1, peak: 0, flicker: false });
     }
 
-    this.orbitGeo = new THREE.TorusGeometry(0.2, 0.042, 12, 32);
+    // Ten Rings orbit: the ten tori are baked into ONE geometry (one draw call).
+    {
+      const single = new THREE.TorusGeometry(0.2, 0.042, 12, 32);
+      const parts: THREE.BufferGeometry[] = [];
+      const q = new THREE.Quaternion();
+      const e = new THREE.Euler();
+      const p = new THREE.Vector3();
+      const one = new THREE.Vector3(1, 1, 1);
+      for (let i = 0; i < 10; i++) {
+        const g = single.index ? single.toNonIndexed() : single.clone();
+        const angle = (i * Math.PI * 2) / 10;
+        const radius = 1.28 + 0.22 * Math.sin(i * 1.7);
+        const y = 1.34 + 0.82 * Math.sin((i * Math.PI * 2) / 5);
+        e.set(i * 0.7, i * 2, i);
+        q.setFromEuler(e);
+        p.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius * 0.8);
+        g.applyMatrix4(new THREE.Matrix4().compose(p, q, one));
+        parts.push(g);
+      }
+      const mergedOrbit = mergeGeometries(parts, false);
+      for (const g of parts) g.dispose();
+      single.dispose();
+      this.orbitGeo = mergedOrbit ?? new THREE.TorusGeometry(0.2, 0.042, 12, 32);
+    }
+
+    // Round 9: all lightning pickups draw through four instanced meshes (4 draw calls total).
+    {
+      const PK_MAX = 24;
+      const coreMat = new THREE.MeshBasicMaterial({ color: '#fff3c4', toneMapped: false });
+      const ringMat = new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+      const beamMat = new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const floorMat = new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      for (const m of [coreMat, ringMat, beamMat, floorMat]) m.fog = false;
+      const banks = [
+        new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.36, 0), coreMat, PK_MAX),
+        new THREE.InstancedMesh(new THREE.TorusGeometry(0.64, 0.05, 6, 20), ringMat, PK_MAX),
+        new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.4, 5.6, 6, 1, true), beamMat, PK_MAX),
+        new THREE.InstancedMesh(new THREE.RingGeometry(0.62, 0.86, 28), floorMat, PK_MAX),
+      ];
+      for (const m of banks) {
+        m.count = PK_MAX;
+        m.frustumCulled = false;
+        m.matrixAutoUpdate = false;
+        for (let i = 0; i < PK_MAX; i++) {
+          this.pkDummy.position.set(0, -50, 0);
+          this.pkDummy.scale.setScalar(0);
+          this.pkDummy.rotation.set(0, 0, 0);
+          this.pkDummy.updateMatrix();
+          m.setMatrixAt(i, this.pkDummy.matrix);
+        }
+        m.instanceMatrix.needsUpdate = true;
+        this.scene.add(m);
+      }
+      this.pkBanks = banks;
+    }
     this.orbitHaloMat = new THREE.SpriteMaterial({
       map: glowTexture(),
       color: '#ffb347',
@@ -1661,15 +1717,10 @@ export class ArenaClient {
       metalness: 0.92,
       roughness: 0.22,
     });
-    const orbitRings: { mesh: THREE.Mesh; phase: number }[] = [];
-    for (let i = 0; i < 10; i++) {
-      const mesh = new THREE.Mesh(this.orbitGeo, orbitMat);
-      const halo = new THREE.Sprite(this.orbitHaloMat);
-      halo.scale.setScalar(1.0);
-      mesh.add(halo);
-      orbitGroup.add(mesh);
-      orbitRings.push({ mesh, phase: i });
-    }
+    const orbitMesh = new THREE.Mesh(this.orbitGeo, orbitMat);
+    orbitMesh.frustumCulled = false;
+    orbitGroup.add(orbitMesh);
+    const orbitRings: { mesh: THREE.Mesh; phase: number }[] = [{ mesh: orbitMesh, phase: 0 }];
     orbitGroup.visible = false;
     scene.add(orbitGroup);
 
@@ -1735,6 +1786,19 @@ export class ArenaClient {
     tag.scale.set(3.35, 0.91, 1);
     tag.renderOrder = 30;
     root.add(tag);
+
+    // Far LOD: a cheap tinted silhouette sprite replaces the whole hero past ~48 units.
+    const silMat = new THREE.SpriteMaterial({
+      map: this.silTexture(palette.primary),
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sil = new THREE.Sprite(silMat);
+    sil.position.set(0, 1.05, 0);
+    sil.scale.set(1.2, 2.12, 1);
+    sil.visible = false;
+    root.add(sil);
 
     const actor: Actor = {
       id: np.id,
@@ -1811,6 +1875,8 @@ export class ArenaClient {
       tiltVel: 0,
       hammerFlights: 0,
       shieldFlights: 0,
+      lod: -1,
+      sil,
     };
     this.setActorWeapon(actor, np.weapon);
     this.refreshActorWeaponVisibility(actor);
@@ -1850,6 +1916,48 @@ export class ArenaClient {
     actor.rig?.dispose();
     actor.tagTex.dispose();
     (actor.tag.material as THREE.SpriteMaterial).dispose();
+    (actor.sil.material as THREE.SpriteMaterial).dispose();
+  }
+
+  /** Tinted hero silhouette for the far LOD billboard (cached per palette colour). */
+  private silTexture(color: string): THREE.CanvasTexture {
+    const hit = this.silTexCache.get(color);
+    if (hit) return hit;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 256;
+    const x = c.getContext('2d')!;
+    x.lineJoin = 'round';
+    x.fillStyle = color;
+    x.strokeStyle = 'rgba(10,14,26,0.6)';
+    x.lineWidth = 5;
+    x.beginPath();
+    x.arc(64, 38, 23, 0, Math.PI * 2);
+    x.fill();
+    x.stroke();
+    x.beginPath();
+    x.moveTo(36, 60);
+    x.lineTo(92, 60);
+    x.lineTo(106, 104);
+    x.lineTo(100, 152);
+    x.lineTo(90, 152);
+    x.lineTo(94, 176);
+    x.lineTo(82, 246);
+    x.lineTo(68, 246);
+    x.lineTo(65, 186);
+    x.lineTo(62, 246);
+    x.lineTo(46, 246);
+    x.lineTo(34, 176);
+    x.lineTo(38, 152);
+    x.lineTo(28, 152);
+    x.lineTo(22, 104);
+    x.closePath();
+    x.fill();
+    x.stroke();
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    this.silTexCache.set(color, t);
+    return t;
   }
 
   private updateNameTag(actor: Actor): void {
@@ -1976,9 +2084,25 @@ export class ArenaClient {
     actor.tiltVel += (-actor.tilt * 95 - actor.tiltVel * 7.2) * dt;
     actor.tilt += actor.tiltVel * dt;
 
+    // Distance LOD from the local player: full under ~26, low under ~48, silhouette past that.
+    {
+      const dx = actor.pos.x - this.playerPos.x;
+      const dz = actor.pos.z - this.playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      const nearD = this.perfMode ? 16 : 26;
+      const farD = this.perfMode ? 34 : 48;
+      const lod = actor.isLocal || actor.rig === null ? 0 : d2 < nearD * nearD ? 0 : d2 < farD * farD ? 1 : 2;
+      if (lod !== actor.lod) {
+        actor.lod = lod;
+        if (actor.rig) actor.rig.group.visible = lod < 2;
+        actor.sil.visible = lod >= 2;
+      }
+      if (actor.rig && lod < 2) actor.rig.setDetail(lod, this.perfMode);
+    }
+
     if (actor.rig) {
       // Skinned hero: AnimationMixer drives idle / run / block / one-shot attacks.
-      actor.rig.update(dt, actor.moveAmt > 0.25, blocking, actor.healT > 0);
+      actor.rig.update(dt, actor.moveAmt > 0.25, blocking, actor.healT > 0, actor.lod);
     } else {
     // ----- Arm / torso pose
     const ap = clamp(actor.attackPulse, 0, 1);
@@ -2179,17 +2303,10 @@ export class ArenaClient {
     actor.orbitPulse = Math.max(0, actor.orbitPulse - dt * 3.2);
     actor.orbitAngle += dt * 0.85 * (1 + actor.orbitPulse * 1.8);
     if (actor.weapon === 'rings' && actor.alive) {
-      for (const r of actor.orbitRings) {
-        const i = r.phase;
-        const angle = actor.orbitAngle + (i * Math.PI * 2) / 10;
-        const radius = 1.28 + 0.22 * Math.sin(this.elapsed * 1.4 + i * 1.7);
-        const y = 1.34 + 0.82 * Math.sin(this.elapsed * 0.95 + (i * Math.PI * 2) / 5);
-        const m = r.mesh;
-        m.position.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius * 0.8);
-        m.rotation.set(this.elapsed * 1.1 + i * 0.7, this.elapsed * 0.9 + i * 2, this.elapsed * 1.6 + i);
-        m.scale.setScalar(0.9 + actor.orbitPulse * 0.3 + 0.045 * Math.sin(this.elapsed * 4 + i));
-      }
       actor.orbitGroup.position.set(actor.pos.x, 0, actor.pos.z);
+      actor.orbitGroup.rotation.y = actor.orbitAngle;
+      const os = 1 + actor.orbitPulse * 0.18 + 0.03 * Math.sin(this.elapsed * 4);
+      actor.orbitGroup.scale.set(os, 1 + actor.orbitPulse * 0.1, os);
       actor.orbitGroup.visible = true;
     }
 
@@ -2661,15 +2778,46 @@ export class ArenaClient {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     this.aspect = Math.max(0.35, this.width / this.height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.5));
-    this.renderer.setSize(this.width, this.height, false);
+    this.basePixelRatio = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.5) * (this.perfMode ? 0.8 : 1);
     this.camera.aspect = this.aspect;
     this.camera.fov = this.aspect < 0.8 ? 60 : 54;
     this.camera.updateProjectionMatrix();
     this.cameraD = this.computeCameraD();
-    const viewH = this.height * this.renderer.getPixelRatio();
+    this.applyScale();
+  }
+
+  /** Apply the base pixel ratio times the adaptive resolution scale (0.75..1). */
+  private applyScale(): void {
+    const pr = Math.max(0.5, this.basePixelRatio * this.resScale);
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(this.width, this.height, false);
+    const viewH = this.height * pr;
     if (this.sparks) this.sparks.setViewport(viewH, this.camera.fov);
     if (this.dust) this.dust.setViewport(viewH, this.camera.fov);
+  }
+
+  /**
+   * Adaptive resolution: look at the last 2 s of frame times. If the average is over
+   * 20 ms, drop the scale by 0.12 (floor 0.75 of base). If under 14 ms, raise it by 0.08
+   * (ceiling 1.0). At most one step every 0.6 s and nothing is shown in the UI.
+   */
+  private adaptResolution(rawMs: number, now: number): void {
+    if (!(rawMs > 0) || rawMs > 1000) return;
+    this.resSamples.push({ t: now, ms: rawMs });
+    const cutoff = now - 2;
+    while (this.resSamples.length && this.resSamples[0].t < cutoff) this.resSamples.shift();
+    if (now - this.lastResAdj < 0.6) return;
+    let sum = 0;
+    for (const sm of this.resSamples) sum += sm.ms;
+    const avg = sum / Math.max(1, this.resSamples.length);
+    let next = this.resScale;
+    if (avg > 20) next = Math.max(0.75, Math.round((this.resScale - 0.12) * 100) / 100);
+    else if (avg < 14) next = Math.min(1, Math.round((this.resScale + 0.08) * 100) / 100);
+    if (next !== this.resScale) {
+      this.resScale = next;
+      this.lastResAdj = now;
+      this.applyScale();
+    }
   }
 
   /** Shorten the camera arm while a wall or tall prop sits between the hero and the lens. */
@@ -2884,8 +3032,11 @@ export class ArenaClient {
     if (!(dt > 0)) dt = 1 / 60;
     dt = Math.min(dt, 0.05);
     this.elapsed += dt;
+    const rawMs = this.lastFrameMs > 0 ? nowMs - this.lastFrameMs : 16;
+    this.lastFrameMs = nowMs;
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
+    this.adaptResolution(rawMs, now);
   };
 
   private update(dt: number): void {
@@ -3511,6 +3662,8 @@ export class ArenaClient {
     const life = opts.life ?? 0.7;
     const grav = opts.gravity ?? -8;
     const up = opts.up ?? 1.5;
+    // Performance mode: half the spark particles.
+    if (this.perfMode) count = Math.max(1, Math.ceil(count * 0.5));
     for (let i = 0; i < count; i++) {
       const a = rand(0, Math.PI * 2);
       const el = rand(-0.25, 1.0);

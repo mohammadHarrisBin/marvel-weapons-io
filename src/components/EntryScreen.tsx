@@ -12,9 +12,11 @@ interface EntryScreenProps {
   error: string;
   copied: boolean;
   muted: boolean;
+  perfMode: boolean;
   onEnter: (name: string, weapon: WeaponId) => void;
   onShare: () => void;
   onToggleSound: () => void;
+  onTogglePerf: () => void;
 }
 
 const isTouchViewport = (): boolean =>
@@ -34,9 +36,11 @@ export function EntryScreen({
   error,
   copied,
   muted,
+  perfMode,
   onEnter,
   onShare,
   onToggleSound,
+  onTogglePerf,
 }: EntryScreenProps): React.ReactElement {
   const [name, setName] = useState(initialName);
   const [weapon, setWeapon] = useState<WeaponId>(initialWeapon);
@@ -191,6 +195,15 @@ export function EntryScreen({
             <button type="button" className="link-btn" onClick={onToggleSound} aria-pressed={!muted}>
               <SoundIcon muted={muted} size={15} />
               <span>{muted ? 'Sound off' : 'Sound on'}</span>
+            </button>
+            <button
+              type="button"
+              className="link-btn perf-toggle"
+              onClick={onTogglePerf}
+              aria-pressed={perfMode}
+              title="Lower resolution, no hair meshes and fewer effects for weak phones"
+            >
+              <span>{perfMode ? 'Performance: on' : 'Performance mode'}</span>
             </button>
             <button
               type="button"

@@ -34,7 +34,7 @@ The game builds three realistic hero looks from the two CC0 bodies, the hair mes
 
 ## Models built in code (not third-party)
 
-- **Armour** (`src/game/armour.ts`): black chest rig, six round metal plates with trim rings, shoulder caps, quilted sleeves, bracers, belt with pouches and buckles, trousers and boots, and the red cape. Built from cylinders, spheres, boxes and tori with PBR materials (`MeshStandardMaterial`, procedural canvas bump maps, environment reflection on the metal only) and pinned to the rig bones.
+- **Armour** (`src/game/armour.ts`): black chest rig, six round metal plates with trim rings, shoulder caps, quilted sleeves, bracers, belt with pouches and buckles, trousers and boots, and the red cape. Built from cylinders, spheres, boxes and tori. Since Round 9 all parts are merged into two skinned meshes per hero (one vertex-coloured cloth material, one vertex-coloured metal material with environment reflection), bound to the base body skeleton (1 bone per outfit vertex). Hair, brows, beard and the short-hair cap are merged into one head-pinned mesh with a 3x3 canvas atlas.
 - **Weapons** (`src/game/props.ts`): the Mjolnir war hammer (lathe-turned haft, steel head, gold rings), Infinity Gauntlet (chamfered plates, six faceted stones), Sling Ring (rune torus), Ten Rings (metal tori), and the **Healing Staff** (lathe-turned dark wood shaft, gold claw head, glowing green-teal gem, ground heal ring, floating plus particles).
 - **Arena, effects and textures** (`src/game/yard.ts`, `fx.ts`, `textures.ts`): procedural canvas textures and geometry; all sounds are synthesized in `src/game/audio.ts`.
 

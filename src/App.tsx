@@ -182,6 +182,9 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(() => readSaved<string>('armory.muted', '0') === '1');
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const [perfMode, setPerfMode] = useState<boolean>(() => readSaved<string>('armory.perf', '0') === '1');
+  const perfRef = useRef(perfMode);
+  perfRef.current = perfMode;
 
   const [room] = useState<string>(readRoom);
   const [savedName] = useState<string>(() => readSaved('armory.name', ''));
@@ -307,6 +310,18 @@ export default function App() {
     });
   }, []);
 
+  const togglePerf = useCallback((): void => {
+    setPerfMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('armory.perf', next ? '1' : '0');
+      } catch {
+        /* storage is optional */
+      }
+      return next;
+    });
+  }, []);
+
   const handleEnter = useCallback(
     async (name: string, weapon: WeaponId): Promise<void> => {
       const canvas = canvasRef.current;
@@ -358,7 +373,7 @@ export default function App() {
           if (connected) showToast('Back in the yard.');
         },
         onToast: (text) => showToast(text),
-      });
+      }, { perfMode: perfRef.current });
 
       clientRef.current = client;
       client.setMuted(mutedRef.current);
@@ -847,9 +862,11 @@ export default function App() {
           error={joinError}
           copied={copied}
           muted={muted}
+          perfMode={perfMode}
           onEnter={(name, weapon) => void handleEnter(name, weapon)}
           onShare={() => void shareArena()}
           onToggleSound={toggleSound}
+          onTogglePerf={togglePerf}
         />
       )}
 

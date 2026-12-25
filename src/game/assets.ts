@@ -241,6 +241,69 @@ export function lookHair(look: LookKey): { hair: HairKey | null; brows: HairKey 
   return { hair: s.hair, brows: s.brows, beard: s.beard };
 }
 
+// ---------------------------------------------------------------- Hair atlas (Round 9)
+
+interface HairAtlas {
+  tex: THREE.CanvasTexture;
+  cols: number;
+  rows: number;
+  cell: Record<string, { col: number; row: number }>;
+}
+
+let hairAtlasCache: HairAtlas | null = null;
+let hairAtlasTried = false;
+
+/**
+ * Packs every CC0 hair texture into one 3x3 atlas (six hair keys + one plain white
+ * cell for the buzz-cut cap), so hair, brows and beard are ONE mesh and ONE material.
+ */
+function hairAtlas(hairs?: Partial<Record<HairKey, LoadedHair>>): HairAtlas | null {
+  if (hairAtlasTried) return hairAtlasCache;
+  hairAtlasTried = true;
+  if (!hairs) return null;
+  const cols = 3;
+  const rows = 3;
+  const CELL = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = cols * CELL;
+  canvas.height = rows * CELL;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  const cell: Record<string, { col: number; row: number }> = {};
+  let any = false;
+  HAIR_KEYS.forEach((key, i) => {
+    const at = { col: i % cols, row: Math.floor(i / cols) };
+    cell[key] = at;
+    let img: CanvasImageSource | null = null;
+    hairs[key]?.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (img || !m.isMesh) return;
+      const mat = m.material as THREE.MeshStandardMaterial;
+      const tex = mat?.map;
+      if (tex && (tex as THREE.Texture & { image?: CanvasImageSource }).image) img = (tex as THREE.Texture & { image?: CanvasImageSource }).image ?? null;
+    });
+    if (img) {
+      try {
+        g.drawImage(img, at.col * CELL, at.row * CELL, CELL, CELL);
+        any = true;
+      } catch {
+        /* keep the white cell */
+      }
+    }
+  });
+  if (!any) return null;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false; // glTF UVs put v = 0 at the top of the image
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  hairAtlasCache = { tex, cols, rows, cell };
+  return hairAtlasCache;
+}
+
 /**
  * One animated, tinted hero instance with weapon mounts on the hand and forearm
  * bones. Crossfades idle / run / block and plays one-shot attack, hit and death
@@ -265,6 +328,11 @@ export class HeroRig {
   private cape: { mesh: THREE.Mesh } | null = null;
   private capeT = 0;
   private moved = 0;
+  private hairMesh: THREE.Mesh | null = null;
+  private outfit: THREE.Mesh[] = [];
+  private detail = -1;
+  private perfOn = false;
+  private mixerSkip = 0;
 
   constructor(picked: PickedHero, palette: PlayerPalette, hairs?: Partial<Record<HairKey, LoadedHair>>, envMap?: THREE.Texture | null) {
     const hero = picked.hero;
@@ -274,6 +342,14 @@ export class HeroRig {
 
     const inst = cloneSkinned(hero.scene);
     inst.updateMatrixWorld(true);
+
+    // Main skinned body (most vertices): the merged outfit is skinned onto its skeleton.
+    const skinnedMeshes: THREE.SkinnedMesh[] = [];
+    inst.traverse((o) => {
+      const m = o as THREE.SkinnedMesh;
+      if (m.isSkinnedMesh) skinnedMeshes.push(m);
+    });
+    const mainSkinned = skinnedMeshes.sort((a, b) => b.geometry.attributes.position.count - a.geometry.attributes.position.count)[0] ?? null;
 
     const bones = new Map<string, THREE.Object3D>();
     inst.traverse((o) => {
@@ -322,55 +398,145 @@ export class HeroRig {
       if (!nm.includes('hair')) this.materials.push(mat);
     });
 
-    // Hair, eyebrows and beard from the CC0 hairstyle meshes, pinned to the Head bone.
-    const addHair = (key: HairKey, color: number, dark = 1): void => {
-      const src = hairs?.[key]?.scene;
-      if (!src || !head || !invHead) return;
-      const copy = src.clone(true);
-      copy.traverse((o) => {
-        const mesh = o as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        mesh.frustumCulled = false;
-        const srcMat = mesh.material as THREE.MeshStandardMaterial;
-        const mat = srcMat.clone();
-        mat.color.copy(new THREE.Color(color).multiplyScalar(dark));
-        mat.roughness = 0.72;
-        mat.metalness = 0.0;
-        mat.side = THREE.DoubleSide;
-        mesh.material = mat;
-        this.materials.push(mat);
-      });
-      copy.matrix.copy(invHead);
-      copy.matrixAutoUpdate = false;
-      head.add(copy);
-    };
-    if (spec.hair) {
-      addHair(spec.hair, spec.hairColor);
-      // Short styles leave the crown bare; add a thin hair cap that follows the head bone.
-      if (invHead && (spec.hair === 'hair_buzzed' || spec.hair === 'hair_buns')) {
-        const cap = new THREE.Mesh(
-          new THREE.SphereGeometry(0.1, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.48),
-          new THREE.MeshStandardMaterial({ color: spec.hairColor, roughness: 0.78, metalness: 0.0 }),
-        );
-        cap.geometry.scale(1.02, 1.06, 1.1);
-        const capWorld = new THREE.Matrix4().makeTranslation(0, 1.668, -0.012);
-        cap.matrix.copy(invHead).multiply(capWorld);
-        cap.matrixAutoUpdate = false;
-        cap.frustumCulled = false;
-        if (head) head.add(cap);
-        this.materials.push(cap.material as THREE.MeshStandardMaterial);
+    // Hair, eyebrows, beard and the short-hair cap are merged into ONE mesh with ONE
+    // atlas material, pinned to the Head bone so they follow every animation.
+    const atlas = hairAtlas(hairs);
+    if (atlas && head && invHead) {
+      const pieces: THREE.BufferGeometry[] = [];
+      // Copy one CC0 hair/brow/beard mesh into the merged hair geometry. Source meshes
+      // are quantized (Int16) glTF buffers, so read through getX/getY/getZ in float.
+      const pushPiece = (key: HairKey, color: number, dark = 1): void => {
+        const src = hairs?.[key]?.scene;
+        if (!src) return;
+        src.updateMatrixWorld(true);
+        const cellPos = atlas.cell[key] ?? { col: 0, row: 0 };
+        const col = new THREE.Color(color).multiplyScalar(dark);
+        const v = new THREE.Vector3();
+        const n3 = new THREE.Matrix3();
+        src.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          const g = m.geometry as THREE.BufferGeometry;
+          const pg = g.attributes.position as THREE.BufferAttribute | undefined;
+          if (!pg) return;
+          const ng = g.attributes.normal as THREE.BufferAttribute | undefined;
+          const uvA = g.attributes.uv as THREE.BufferAttribute | undefined;
+          const idx = g.index;
+          const cnt = idx ? idx.count : pg.count;
+          const P = new Float32Array(cnt * 3);
+          const N = new Float32Array(cnt * 3);
+          const U = new Float32Array(cnt * 2);
+          const C = new Float32Array(cnt * 3);
+          n3.getNormalMatrix(m.matrixWorld);
+          for (let k = 0; k < cnt; k++) {
+            const vi = idx ? idx.getX(k) : k;
+            v.set(pg.getX(vi), pg.getY(vi), pg.getZ(vi)).applyMatrix4(m.matrixWorld);
+            P[k * 3] = v.x;
+            P[k * 3 + 1] = v.y;
+            P[k * 3 + 2] = v.z;
+            if (ng) {
+              v.set(ng.getX(vi), ng.getY(vi), ng.getZ(vi)).applyMatrix3(n3).normalize();
+              N[k * 3] = v.x;
+              N[k * 3 + 1] = v.y;
+              N[k * 3 + 2] = v.z;
+            } else {
+              N[k * 3 + 2] = 1;
+            }
+            const u = uvA ? uvA.getX(vi) : 0.5;
+            const w = uvA ? uvA.getY(vi) : 0.5;
+            U[k * 2] = (cellPos.col + 0.03 + u * 0.94) / atlas.cols;
+            U[k * 2 + 1] = (cellPos.row + 0.03 + w * 0.94) / atlas.rows;
+            C[k * 3] = col.r;
+            C[k * 3 + 1] = col.g;
+            C[k * 3 + 2] = col.b;
+          }
+          const out = new THREE.BufferGeometry();
+          out.setAttribute('position', new THREE.BufferAttribute(P, 3));
+          out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+          out.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+          out.setAttribute('color', new THREE.BufferAttribute(C, 3));
+          pieces.push(out);
+        });
+      };
+      if (spec.hair) pushPiece(spec.hair, spec.hairColor);
+      if (spec.brows) pushPiece(spec.brows, spec.hairColor, 0.9);
+      if (spec.beard) pushPiece('hair_beard', spec.hairColor, 0.92);
+      // Short styles leave the crown bare: a thin cap mapped onto the plain white atlas cell.
+      if (spec.hair === 'hair_buzzed' || spec.hair === 'hair_buns') {
+        const cap = new THREE.SphereGeometry(0.1, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.48);
+        cap.scale(1.02, 1.06, 1.1);
+        cap.translate(0, 1.668, -0.012);
+        const ng = cap.toNonIndexed();
+        cap.dispose();
+        const n = ng.attributes.position.count;
+        const uvs = new Float32Array(n * 2);
+        const cols = new Float32Array(n * 3);
+        const col = new THREE.Color(spec.hairColor);
+        for (let i = 0; i < n; i++) {
+          uvs[i * 2] = (2 + 0.5) / atlas.cols;
+          uvs[i * 2 + 1] = (2 + 0.5) / atlas.rows;
+          cols[i * 3] = col.r;
+          cols[i * 3 + 1] = col.g;
+          cols[i * 3 + 2] = col.b;
+        }
+        const out = new THREE.BufferGeometry();
+        out.setAttribute('position', ng.attributes.position);
+        out.setAttribute('normal', ng.attributes.normal);
+        out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+        out.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        ng.dispose();
+        pieces.push(out);
+      }
+      if (pieces.length) {
+        // Manual concat (fixed position/normal/uv/color layout) instead of mergeGeometries.
+        let total = 0;
+        for (const g of pieces) total += g.attributes.position.count;
+        const mp = new Float32Array(total * 3);
+        const mn = new Float32Array(total * 3);
+        const mu = new Float32Array(total * 2);
+        const mc = new Float32Array(total * 3);
+        let off = 0;
+        for (const g of pieces) {
+          const cnt = g.attributes.position.count;
+          mp.set(g.attributes.position.array as Float32Array, off * 3);
+          mn.set(g.attributes.normal.array as Float32Array, off * 3);
+          mu.set(g.attributes.uv.array as Float32Array, off * 2);
+          mc.set(g.attributes.color.array as Float32Array, off * 3);
+          off += cnt;
+          g.dispose();
+        }
+        const mergedHair = new THREE.BufferGeometry();
+        mergedHair.setAttribute('position', new THREE.BufferAttribute(mp, 3));
+        mergedHair.setAttribute('normal', new THREE.BufferAttribute(mn, 3));
+        mergedHair.setAttribute('uv', new THREE.BufferAttribute(mu, 2));
+        mergedHair.setAttribute('color', new THREE.BufferAttribute(mc, 3));
+        mergedHair.computeBoundingSphere();
+        if (true) {
+          const hairMat = new THREE.MeshStandardMaterial({
+            map: atlas.tex,
+            alphaTest: 0.35,
+            side: THREE.DoubleSide,
+            vertexColors: true,
+            roughness: 0.76,
+            metalness: 0,
+          });
+          this.materials.push(hairMat);
+          const hm = new THREE.Mesh(mergedHair, hairMat);
+          hm.name = 'hair-merged';
+          hm.frustumCulled = false;
+          hm.matrix.copy(invHead);
+          hm.matrixAutoUpdate = false;
+          head.add(hm);
+          this.hairMesh = hm;
+        }
       }
     }
-    if (spec.brows) addHair(spec.brows, spec.hairColor);
-    if (spec.beard) addHair('hair_beard', spec.hairColor, 0.92);
 
     // Armour built from real geometry and PBR materials, parented to the rig bones.
-    const armour = buildArmour({ bones, look: spec.armour, palette, envMap: envMap ?? null });
-    if (armour.group) {
-      this.group.add(armour.group);
-      for (const m of armour.materials) this.materials.push(m);
-      this.cape = armour.cape;
-    }
+    const armour = buildArmour({ bones, look: spec.armour, palette, envMap: envMap ?? null, skinned: mainSkinned });
+    for (const m of armour.materials) this.materials.push(m);
+    this.outfit = armour.meshes;
+    this.cape = armour.cape;
 
     // Scale to the game's fighter height and face the game's forward (+Z).
     const scaled = new THREE.Group();
@@ -464,8 +630,21 @@ export class HeroRig {
     this.oneShot = once;
   }
 
+  /** Distance LOD + performance mode. Level 0 = full, 1 = no hair/cape, 2 = mixer off. */
+  setDetail(level: number, perf = false): void {
+    this.detail = level;
+    this.perfOn = perf;
+    if (this.hairMesh) this.hairMesh.visible = !perf && level === 0;
+    if (this.cape) this.cape.mesh.visible = level === 0;
+    for (const m of this.outfit) m.visible = level <= 1;
+  }
+
   /** Call every frame. `moving` switches the base loop between idle and run. */
-  update(dt: number, moving: boolean, blocking: boolean, channeling = false): void {
+  update(dt: number, moving: boolean, blocking: boolean, channeling = false, lod = 0): void {
+    if (lod >= 2) return;
+    // Clamp the step so a slow frame or a tab switch never makes the mixer jump.
+    dt = Math.min(Math.max(dt, 0.0001), 0.05);
+    if (this.detail < 0) this.setDetail(lod === 0 ? 0 : 1, this.perfOn);
     this.channel = channeling;
     if (!this.oneShot) {
       const desired = channeling
@@ -492,7 +671,15 @@ export class HeroRig {
       const sway = 0.06 + this.moved * 0.34 + Math.sin(this.capeT * 2.1) * 0.035;
       this.cape.mesh.rotation.x = -sway;
     }
-    this.mixer.update(dt);
+    // Idle, far-ish heroes do not need a mixer update every frame.
+    if (lod >= 1 && !this.oneShot && !moving && !blocking && !channeling) {
+      this.mixerSkip = (this.mixerSkip + 1) % 3;
+      if (this.mixerSkip !== 0) return;
+      this.mixer.update(dt * 3);
+    } else {
+      this.mixerSkip = 0;
+      this.mixer.update(dt);
+    }
   }
 
   attack(weapon: WeaponId, kind: 'generic' | 'unibeam' | 'snap'): void {

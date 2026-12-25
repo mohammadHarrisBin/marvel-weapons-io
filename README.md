@@ -22,7 +22,7 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 
 | Phone: open arena | Phone: ring barrage in a fight |
 | --- | --- |
-| ![Phone arena with a rigged hero and orbiting golden rings](docs/screenshots/arena-phone.png) | ![Phone fight: rings flying at a rival bot](docs/screenshots/arena-phone-fight.png) |
+| ![Phone arena with a rigged hero and orbiting golden rings](docs/screenshots/arena-phone.png) | ![Phone fight: Healing Staff cast with the heal ring on the floor](docs/screenshots/arena-phone-fight.png) |
 
 | Open arena (desktop) | Landscape phone |
 | --- | --- |
@@ -227,6 +227,30 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 - **Real models, with fallback.** The entry screen loads about 2.1 MB of compressed models (meshopt) lazily with a progress bar. If a file fails to load, the game logs a warning and uses the procedural fighter or weapon instead, so play never blocks.
 - **Hit feel.** Hits spark, flash the victim, show floating damage numbers (red when you are hit), push the target back and shake the camera a little on heavy blows. Kills show a score popup, a kill sound and named streaks (Double Kill, Triple Threat, Rampage, Unstoppable, Legendary). A respawn shows a short READY popup with the spawn shield, and the death card names your killer and shows a quick tip.
 
+## Round 9: frame rate back to Round 7 level
+
+Round 8's realistic heroes were three times slower than Round 7 on a phone-sized viewport (about 5 fps against 15.9). Round 9 keeps the same realistic heroes, looks, outfits, hair, cape, healer, controls and HUD, and cuts the cost instead.
+
+**Hero cost.** The whole outfit (vest, plates, trim rings, shoulder caps, sleeves, bracers, belt, pouches, buckles, trousers, boots, cape clasp) is now built once as rest-pose geometry and skinned onto the base body skeleton in **2 skinned meshes per hero**: one shared vertex-coloured cloth material and one vertex-coloured metal material with the environment map. Hair, eyebrows, beard and the short-hair cap are merged into **1 head-pinned mesh** using a 3x3 canvas atlas (six hair textures plus a white cell for the cap), so a hero is 3 skinned meshes plus the weapon instead of about 22. Outfit vertices carry 1 bone influence and the base body keeps at most 4. Distance LOD from the local player: **full** under 26 units, **low** (no cape, no hair, one mixer update every third frame while idle) from 26 to 48 units, and a tinted **silhouette sprite** past 48 units with the rig hidden and its mixer skipped. The mixer gets a clamped delta (0.0001-0.05 s) and no per-frame allocations. Weapons merge their opaque standard-material parts by material (Mjolnir 19 -> 3 meshes, gauntlet 19 -> 3, repulsor, sling and staff similar), and all 7 slots still mount on the hand/forearm bones and switch live.
+
+**Scene cost.** Every lightning pickup draws through 4 instanced meshes (was 14 x 5 draws); the Ten Rings orbit bakes its 10 tori into 1 mesh; the 15 lanterns are static again and join the merged yard; all static yard meshes freeze `matrixAutoUpdate`, get bounding spheres and frustum-cull; the glow cloud keeps one shared shader material. Adaptive resolution starts at the base pixel ratio and steps down 0.12 when the last 2 s average is over 20 ms (floor 0.75 of base), steps up 0.08 when under 14 ms, and shows nothing in the UI. The entry screen has a **Performance mode** toggle (default off, saved in `localStorage`): base pixel ratio x 0.8, no hair meshes, half the spark particles, LOD starts closer (16 / 34 units).
+
+**Speed (390 x 844, 6 fighters, cloud Chromium software GL, so absolute numbers are low; use them as before/after):**
+
+| 390 x 844, 6 fighters in a fight | Round 7 | Round 8 | Round 9 | Round 9 + Performance mode |
+| --- | --- | --- | --- | --- |
+| Frames per second | 15.9 | ~5 (4.7-5.3) | **12.3** | **15.3** |
+| Average frame | 63.0 ms | ~190-212 ms | 81.6 ms | 65.5 ms |
+| p50 frame | - | - | 83.3 ms | 66.7 ms |
+| p95 frame | 83.3 ms | ~250-312 ms | 100 ms | 83.4 ms |
+| Worst frame | - | - | 133 ms | 117 ms |
+| Scene meshes | 907 | ~1110 | **497** | 497 |
+| Draw calls | 107 | 212-252 | **109** | 101 |
+| Triangles | - | - | 149k | 123k |
+| Shader programs | - | - | 26 | 26 |
+
+Round 9 numbers are with the default Performance mode off; the adaptive step settled at 0.75 of base in this slow VM. What is still heavy: the yard's merged static meshes need about 31 draw calls because they use many different materials, the name tags and glow sprites add about 30, and 6 skinned heroes cost real vertex work in a software rasteriser. A real phone GPU is far less vertex- and fill-bound than this VM, but that has not been measured on a physical phone.
+
 ## Round 8: Healer and realistic human fighters
 
 **Healer (7th dock slot: Healing Staff).** Liable short cast: +12 HP per second for 3 s (36 HP total) to you and every living human ally inside a 4.5-unit ring, with a 15 s cooldown that starts on cast. For those 3 s you move at 45% speed, the staff gems glows teal-green and a glowing ring shows the danger zone, so a healer is easy to punish. It cancels on weapon swap or death. Visuals: sculpted staff model with a glowing gem and halo ring, ground heal ring with pulsing cast arc, floating green plus particles that fly to healed heroes, a soft green glow on every healed hero, +12 floating heal numbers, a "HEALING" state on the HUD (health bar and weapon card turn green), and synthesized warm chime on cast plus soft chime on each tick. Bots use it: below 45% HP, out of a fight (target more than 9 units away), a bot swaps to the staff, backs away and heals itself.
@@ -290,5 +314,5 @@ The realistic heroes cost real frame time in this software renderer: three times
 ## Notes
 
 - Fan-made project. No copyrighted art, models, audio files, logos or paid services are included. Third-party models are CC0 1.0 only: Quaternius Universal Base Characters, Universal Animation Library 1 + 2 and Hairstyles by Quaternius; KayKit Adventurers shield by Kay Lousberg; Kenney Blaster Kit by Kenney. Fonts are Barlow and Barlow Condensed under the SIL Open Font License 1.1. Details in [docs/ASSETS.md](docs/ASSETS.md).
-- Version 8.0.0. Tests: `npm run test:mp` (31 checks).
+- Version 9.0.0. Tests: `npm run test:mp` (31 checks).
 - Live site: https://marvel-weapons-io.onrender.com/ (Render free plan, `render.yaml`). Health check: https://marvel-weapons-io.onrender.com/health.

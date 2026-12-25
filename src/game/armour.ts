@@ -19,12 +19,16 @@ export interface ArmourInput {
   look: ArmourLook;
   palette: PlayerPalette;
   envMap: THREE.Texture | null;
+  /** Main skinned body mesh: the outfit is skinned onto its skeleton. */
+  skinned?: THREE.SkinnedMesh | null;
 }
 
 export interface ArmourResult {
   group: THREE.Group | null;
   materials: THREE.MeshStandardMaterial[];
   cape: { mesh: THREE.Mesh } | null;
+  /** Skinned outfit meshes (1 cloth + 1 metal) so LOD can toggle them. */
+  meshes: THREE.Mesh[];
 }
 
 // ------------------------------------------------------------ Procedural maps
@@ -140,54 +144,43 @@ function sphere(r: number, ws = 12, hs = 8, phiLen = Math.PI * 2, thetaLen = Mat
 
 // ------------------------------------------------------------ Outfit builder
 
+type PartKind = 'metal' | 'cloth';
+interface PartMat {
+  kind: PartKind;
+  color: string;
+}
+
 export function buildArmour(input: ArmourInput): ArmourResult {
-  const { bones, look, palette, envMap } = input;
+  const { bones, look, palette, envMap, skinned } = input;
   const group = new THREE.Group();
   group.name = 'armour';
   const materials: THREE.MeshStandardMaterial[] = [];
-  const made: THREE.MeshStandardMaterial[] = [];
-
-  // Environment reflection is reserved for metal (cheap on phones, and it is the only
-  // place the reflection reads clearly). Cloth, leather and quilt stay plain PBR.
-  const env = (m: THREE.MeshStandardMaterial, strength: number): THREE.MeshStandardMaterial => {
-    if (envMap && strength > 0) {
-      m.envMap = envMap;
-      m.envMapIntensity = strength;
-    }
-    materials.push(m);
-    return m;
-  };
+  let capeMat: THREE.MeshStandardMaterial | null = null;
 
   const trimColor = new THREE.Color('#c99a3e').lerp(new THREE.Color(palette.accent), look === 'cape' ? 0.15 : 0.45);
-  const metal = env(new THREE.MeshStandardMaterial({ color: '#3a3f47', metalness: 0.85, roughness: 0.42 }), 0.8);
-  const metalLight = env(new THREE.MeshStandardMaterial({ color: '#8f959c', metalness: 0.95, roughness: 0.28 }), 1.0);
-  const trim = env(new THREE.MeshStandardMaterial({ color: trimColor, metalness: 0.9, roughness: 0.3 }), 0.9);
-  const vest = env(new THREE.MeshStandardMaterial({ color: '#121418', metalness: 0.1, roughness: 0.66, bumpMap: leatherBump(), bumpScale: 0.6 }), 0);
-  const quilt = env(new THREE.MeshStandardMaterial({ color: '#191c22', metalness: 0.05, roughness: 0.86, bumpMap: quiltBump(), bumpScale: 1.4 }), 0);
-  const leather = env(new THREE.MeshStandardMaterial({ color: '#2c1d13', metalness: 0.05, roughness: 0.72, bumpMap: leatherBump(), bumpScale: 0.9 }), 0);
-  const cloth = env(new THREE.MeshStandardMaterial({ color: '#8c1420', metalness: 0.0, roughness: 0.9, bumpMap: clothBump(), bumpScale: 1.6, side: THREE.DoubleSide }), 0);
-  const trouser = env(new THREE.MeshStandardMaterial({ color: '#20242b', metalness: 0.0, roughness: 0.88, bumpMap: clothBump(), bumpScale: 0.7 }), 0);
-  const boot = env(new THREE.MeshStandardMaterial({ color: '#101216', metalness: 0.08, roughness: 0.55, bumpMap: leatherBump(), bumpScale: 0.8 }), 0);
+  // Round 9: every cloth, leather and metal colour is a vertex colour on two shared PBR
+  // materials, so a whole hero outfit costs ONE skinned cloth mesh + ONE skinned metal mesh.
+  const metal: PartMat = { kind: 'metal', color: '#3a3f47' };
+  const metalLight: PartMat = { kind: 'metal', color: '#8f959c' };
+  const trim: PartMat = { kind: 'metal', color: `#${trimColor.getHexString()}` };
+  const vest: PartMat = { kind: 'cloth', color: '#121418' };
+  const quilt: PartMat = { kind: 'cloth', color: '#191c22' };
+  const leather: PartMat = { kind: 'cloth', color: '#2c1d13' };
+  const cloth: PartMat = { kind: 'cloth', color: '#8c1420' };
+  const trouser: PartMat = { kind: 'cloth', color: '#20242b' };
+  const boot: PartMat = { kind: 'cloth', color: '#101216' };
 
-  /** Build one part from a list of geometries, pin it to a bone and add it to the outfit. */
-  const addPart = (boneName: string, mat: THREE.MeshStandardMaterial, geos: Geo[], name: string): THREE.Mesh | null => {
-    const bone = bones.get(boneName);
-    if (!bone || geos.length === 0) return null;
-    const geometry = merge(geos);
-    const mesh = new THREE.Mesh(geometry, mat);
-    mesh.name = name;
-    mesh.frustumCulled = false;
-    mesh.castShadow = false;
-    const world = new THREE.Matrix4();
-    const inv = bone.matrixWorld.clone().invert();
-    world.copy(inv);
-    mesh.matrix.copy(world);
-    mesh.matrixAutoUpdate = false;
-    bone.add(mesh);
-    group.add(new THREE.Object3D()); // keep the group non-empty for quick checks
-    // Track the material once per mesh so flash effects cover the outfit.
-    if (!made.includes(mat)) made.push(mat);
-    return mesh;
+  interface Pending {
+    bone: string;
+    mat: PartMat;
+    geo: Geo;
+  }
+  const pending: Pending[] = [];
+
+  /** Queue one outfit part with the bone it follows; merged into the skinned outfit at the end. */
+  const addPart = (boneName: string, mat: PartMat, geos: Geo[], _name: string): void => {
+    if (geos.length === 0) return;
+    pending.push({ bone: boneName, mat, geo: merge(geos) });
   };
 
   // ---- Chest rig: tunic vest, six round plates, straps, buckles and a collar (spine_03).
@@ -322,7 +315,9 @@ export function buildArmour(input: ArmourInput): ArmourResult {
     // Move the shoulder line to the origin so the sway rotation pivots at the collar.
     capeGeo.translate(0, -0.53, 0);
     capeGeo.computeVertexNormals();
-    const capeMesh = new THREE.Mesh(capeGeo, cloth);
+    capeMat = new THREE.MeshStandardMaterial({ color: '#8c1420', roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
+    materials.push(capeMat);
+    const capeMesh = new THREE.Mesh(capeGeo, capeMat);
     capeMesh.name = 'cape';
     capeMesh.frustumCulled = false;
     const pivot = new THREE.Group();
@@ -345,5 +340,111 @@ export function buildArmour(input: ArmourInput): ArmourResult {
     addPart('spine_03', trim, clasp, 'cape-clasp');
   }
 
-  return { group: group.children.length ? group : null, materials: made, cape };
+  const meshes: THREE.Mesh[] = [];
+  const skel = skinned?.skeleton ?? null;
+  if (skel && skinned) {
+    const idx = new Map<string, number>();
+    skel.bones.forEach((b, i) => {
+      if (!idx.has(b.name)) idx.set(b.name, i);
+    });
+    // The glTF base body is authored in a scaled bind space, not in metres. Map our
+    // rest-pose metric outfit into that bind space: Ginv = (boneRestWorld * boneInv)^-1.
+    const gInv = new THREE.Matrix4();
+    for (const name of ['pelvis', 'spine_01', 'spine_03', 'Head']) {
+      const bi = idx.get(name);
+      if (bi === undefined) continue;
+      gInv.multiplyMatrices(skel.bones[bi].matrixWorld, skel.boneInverses[bi]).invert();
+      break;
+    }
+    const build = (kind: PartKind): THREE.SkinnedMesh | null => {
+      const parts = pending.filter((p) => p.mat.kind === kind);
+      if (parts.length === 0) return null;
+      let vcount = 0;
+      for (const p of parts) vcount += p.geo.attributes.position.count;
+      const pos = new Float32Array(vcount * 3);
+      const nor = new Float32Array(vcount * 3);
+      const col = new Float32Array(vcount * 3);
+      const si = new Uint16Array(vcount * 4);
+      const sw = new Float32Array(vcount * 4);
+      const c = new THREE.Color();
+      let o = 0;
+      for (const p of parts) {
+        const g = p.geo;
+        const n = g.attributes.position.count;
+        g.applyMatrix4(gInv);
+        g.attributes.position.needsUpdate = true;
+        if (g.attributes.normal) g.attributes.normal.needsUpdate = true;
+        pos.set(g.attributes.position.array as Float32Array, o * 3);
+        if (g.attributes.normal) nor.set(g.attributes.normal.array as Float32Array, o * 3);
+        c.set(p.mat.color);
+        for (let i = 0; i < n; i++) {
+          col[(o + i) * 3] = c.r;
+          col[(o + i) * 3 + 1] = c.g;
+          col[(o + i) * 3 + 2] = c.b;
+        }
+        // One bone per vertex: the outfit never needs more than 4 influences.
+        const bi = idx.get(p.bone) ?? 0;
+        for (let i = 0; i < n; i++) {
+          si[(o + i) * 4] = bi;
+          sw[(o + i) * 4] = 1;
+        }
+        o += n;
+        g.dispose();
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+      geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+      geo.computeBoundingSphere();
+      const mat =
+        kind === 'metal'
+          ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.85 })
+          : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0.05 });
+      // Environment reflection only on the metal mesh, never on cloth.
+      if (kind === 'metal' && envMap) {
+        mat.envMap = envMap;
+        mat.envMapIntensity = 0.85;
+      }
+      materials.push(mat);
+      const mesh = new THREE.SkinnedMesh(geo, mat);
+      mesh.name = `outfit-${kind}`;
+      mesh.frustumCulled = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.matrix.copy(skinned.matrix);
+      mesh.bindMatrix.copy(skinned.bindMatrix);
+      mesh.bindMode = skinned.bindMode;
+      mesh.bind(skel, skinned.bindMatrix);
+      skinned.parent?.add(mesh);
+      return mesh;
+    };
+    const cm = build('cloth');
+    if (cm) meshes.push(cm);
+    const mm = build('metal');
+    if (mm) meshes.push(mm);
+  } else {
+    // Fallback without a base skeleton: pin each merged part to its bone.
+    for (const p of pending) {
+      const bone = bones.get(p.bone);
+      if (!bone) continue;
+      const mat = new THREE.MeshStandardMaterial({
+        color: p.mat.color,
+        roughness: p.mat.kind === 'metal' ? 0.4 : 0.84,
+        metalness: p.mat.kind === 'metal' ? 0.85 : 0.05,
+      });
+      if (p.mat.kind === 'metal' && envMap) {
+        mat.envMap = envMap;
+        mat.envMapIntensity = 0.85;
+      }
+      materials.push(mat);
+      const mesh = new THREE.Mesh(p.geo, mat);
+      mesh.frustumCulled = false;
+      mesh.matrix.copy(bone.matrixWorld.clone().invert());
+      mesh.matrixAutoUpdate = false;
+      bone.add(mesh);
+    }
+  }
+
+  return { group: null, materials, cape, meshes };
 }
