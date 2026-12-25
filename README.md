@@ -1,5 +1,9 @@
 # Armory Yard
 
+<p align="center">
+  <img src="docs/banner.png" alt="Armory Yard banner: real gameplay screenshots of the multiplayer arena, a phone fight with the Healing Staff cast, and a realistic armoured hero, with the Armory Yard title in navy and gold" width="100%">
+</p>
+
 A real-time multiplayer .io weapons arena in the browser. One big open arena, seven legendary weapons in your pocket (including a healing staff), AI bots that fill the yard so you always have someone to fight, and glowing lightning pickups that speed up your next move. Open a link, type a name, and fight friends on phone or desktop.
 
 Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Fighters are realistic rigged humans from a free CC0 pack (Universal Base Characters + Universal Animation Library by Quaternius), dressed in armour built in code; two weapons are CC0 models, the rest of the weapons, the whole arena and every texture are generated in code, and every sound is synthesized with the Web Audio API. See [docs/ASSETS.md](docs/ASSETS.md) for sources and licences.
@@ -16,29 +20,27 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 
 ## Screenshots
 
-| Join screen (desktop) | Join screen (phone) |
+All shots are from the current Round 9 build (realistic rigged heroes, merged outfits and hair, distance LOD, Healing Staff, phone controls).
+
+<p align="center">
+  <img src="docs/screenshots/entry-desktop.png" alt="Armory Yard join screen on desktop: navy and gold UI, name field, seven weapon cards including the Healing Staff, Play button and Performance mode toggle" width="100%">
+</p>
+
+| Phone: join screen | Phone: fight with Healing Staff cast |
 | --- | --- |
-| ![Join screen with weapon art cards](docs/screenshots/entry-desktop.png) | ![Phone join screen](docs/screenshots/entry-phone.png) |
+| ![Phone join screen with seven weapon cards, Healing Staff included](docs/screenshots/entry-phone.png) | ![Phone fight: Healing Staff cast with the heal ring on the floor and HEALING on the HUD](docs/screenshots/arena-phone-fight.png) |
 
-| Phone: open arena | Phone: ring barrage in a fight |
+| Healing Staff in a fight (desktop) | Landscape phone layout |
 | --- | --- |
-| ![Phone arena with a rigged hero and orbiting golden rings](docs/screenshots/arena-phone.png) | ![Phone fight: Healing Staff cast with the heal ring on the floor](docs/screenshots/arena-phone-fight.png) |
+| ![Healing Staff raised in a fight, heal ring on the floor, green healing HUD](docs/screenshots/healer-fight.png) | ![Landscape phone controls beside the seven-weapon dock](docs/screenshots/arena-landscape.png) |
 
-| Open arena (desktop) | Landscape phone |
+| Phone: open arena | Hero close-up: Raider |
 | --- | --- |
-| ![Forge plaza, floating Asgard rock and gold beams](docs/screenshots/arena-live.png) | ![Landscape phone controls beside the dock](docs/screenshots/arena-landscape.png) |
+| ![Phone arena with a realistic rigged hero and orbiting golden rings](docs/screenshots/arena-phone.png) | ![Raider hero close-up: long hair, beard, chest plates, belt, boots and red cape](docs/screenshots/hero-raider.png) |
 
-| Phone: drag to aim, release to fire | Join screen (360 x 640) | Join screen (landscape) |
-| --- | --- | --- |
-| ![Aim line locked to a rival, rings ready to release](docs/screenshots/arena-phone-aim.png) | ![Compact join screen](docs/screenshots/entry-phone-360.png) | ![Landscape join screen](docs/screenshots/entry-landscape.png) |
-
-| Healing Staff cast (phone, fight) | Healing Staff in a fight (desktop) |
+| Hero: Warden | Hero: Sentinel |
 | --- | --- |
-| ![Heal ring, green sparkles and HEALING HUD on a phone](docs/screenshots/arena-phone-fight.png) | ![Heal ring around the caster with the staff raised](docs/screenshots/healer-fight.png) |
-
-| Hero: Warden | Hero: Raider | Hero: Sentinel |
-| --- | --- | --- |
-| ![Warden: buzz cut, beard, chest plates and quilted sleeves](docs/screenshots/hero-warden.png) | ![Raider: long hair, beard, chest plates](docs/screenshots/hero-raider.png) | ![Sentinel: bun hair, quilted armour and plates](docs/screenshots/hero-sentinel.png) |
+| ![Warden: beard, chest plates, quilted sleeves, belt and boots](docs/screenshots/hero-warden.png) | ![Sentinel: bun hair, quilted armour and metal plates](docs/screenshots/hero-sentinel.png) |
 
 ## What is in the game
 
@@ -210,6 +212,7 @@ public/fonts/           Barlow and Barlow Condensed woff2 (SIL OFL 1.1, see docs
 public/models/          Shipped CC0 GLB models (see docs/ASSETS.md), built by scripts/build-assets.mjs
 scripts/build-assets.mjs  Prunes, resizes and meshopt-compresses the CC0 source models
 docs/ASSETS.md          Model sources, authors and licences (all CC0 1.0)
+docs/banner.png         README banner (built from Round 9 screenshots)
 docs/screenshots/       README screenshots
 Dockerfile              Multi-stage production image
 render.yaml             Render Blueprint (free plan, Singapore region)
