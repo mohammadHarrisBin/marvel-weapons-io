@@ -1,5 +1,5 @@
 import balance from '../shared/balance.json' with { type: 'json' };
-import { pointBlocked, resolveCircle, segmentBlocked } from '../shared/world.mjs';
+import { playerObstacles, pointBlocked, resolveCircle, segmentBlocked } from '../shared/world.mjs';
 
 const W = balance.weapons;
 const A = balance.arena;
@@ -58,7 +58,9 @@ function uniqueName(room, wanted) {
 // the browser prediction and the tests all use the same rules.
 const blockedAt = (x, z, margin) => pointBlocked(x, z, margin, O);
 const blockedSegment = (x1, z1, x2, z2) => segmentBlocked(x1, z1, x2, z2, O);
-const slide = (pos, r) => resolveCircle(pos, r, O, A);
+// Fighters slide around walls, ruins, pillars and landmarks; small crates and crystals never block movement.
+const O_PLAYER = playerObstacles(O);
+const slide = (pos, r) => resolveCircle(pos, r, O_PLAYER, A);
 
 /** A random open point that is clear of obstacles, far from fighters and other pickups. */
 function randomOpenPoint(room, bound, clearance = 1.8) {
@@ -263,6 +265,7 @@ export class Arena {
       lastInputAt: now,
       lastHurtAt: 0,
       joinedAt: now,
+      warmupUntil: isBot ? 0 : now + 20000,
       bot: null,
     };
     if (isBot) {
@@ -551,7 +554,9 @@ export class Arena {
     if (dist > this.botAttackRange(p.weapon)) return;
     if (dist > 1.8 && blockedSegment(p.x, p.z, target.x, target.z)) return;
 
-    const jitter = B.aimJitter * (0.35 + Math.min(1.2, dist / 14));
+    // Warm-up: for a player's first 20 seconds bots shoot slower and miss more, so the first kill comes easy.
+    const warm = !target.isBot && now < (target.warmupUntil || 0);
+    const jitter = B.aimJitter * (0.35 + Math.min(1.2, dist / 14)) * (warm ? 3.2 : 1);
     let tx = target.x + rand(-jitter, jitter);
     let tz = target.z + rand(-jitter, jitter);
     if (p.weapon === 'sling') {
@@ -566,7 +571,7 @@ export class Arena {
     if (p.weapon === 'repulsor' && dist > 6 && Math.random() < 0.3) charge = rand(0.4, 1);
     p.blocking = false;
     this.onAttack(p, { aimX: tx, aimZ: tz, charge });
-    b.nextAttackAt = now + B.attackGapMs * rand(0.7, 1.6);
+    b.nextAttackAt = now + B.attackGapMs * rand(0.7, 1.6) * (warm ? 1.9 : 1);
   }
 
   // ---------------------------------------------------------------- Input and actions
@@ -894,6 +899,7 @@ export class Arena {
     const now = this.now();
     if (victim.spawnProtectUntil > now) return null;
     let dmg = amount * (attacker.isBot ? B.damageFactor : 1);
+    if (attacker.isBot && !victim.isBot && now < (victim.warmupUntil || 0)) dmg *= 0.55;
     if (victim.blocking && victim.weapon === 'shield') {
       dmg *= 1 - W.shield.blockReduction;
     }

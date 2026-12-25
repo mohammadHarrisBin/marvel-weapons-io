@@ -24,6 +24,7 @@ export function pointBlocked(x: number, z: number, margin: number, obstacles: Wo
 export function segmentBlocked(x1: number, z1: number, x2: number, z2: number, obstacles: WorldBox[]): boolean;
 export function isFree(x: number, z: number, r: number, obstacles: WorldBox[], arena: WorldArena): boolean;
 export function nearestFreeSpot(x: number, z: number, r: number, obstacles: WorldBox[], arena: WorldArena): WorldPoint;
+export function playerObstacles<T>(obstacles: T[]): T[];
 export function resolveCircle(
   pos: WorldPoint,
   r: number,

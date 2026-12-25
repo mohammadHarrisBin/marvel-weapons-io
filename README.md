@@ -28,6 +28,10 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 | --- | --- |
 | ![Forge plaza, floating Asgard rock and gold beams](docs/screenshots/arena-live.png) | ![Landscape phone controls beside the dock](docs/screenshots/arena-landscape.png) |
 
+| Phone: drag to aim, release to fire | Join screen (360 x 640) | Join screen (landscape) |
+| --- | --- | --- |
+| ![Aim line locked to a rival, rings ready to release](docs/screenshots/arena-phone-aim.png) | ![Compact join screen](docs/screenshots/entry-phone-360.png) | ![Landscape join screen](docs/screenshots/entry-landscape.png) |
+
 ## What is in the game
 
 - **Shared real-time arena.** Everyone in a room fights in the same 3D arena. Names and health bars float above fighters. Snapshots stream at 20 Hz from an authoritative 30 Hz server loop.
@@ -43,7 +47,7 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 - **.io flow.** Type a name on first load (2 to 14 characters), pick your first weapon, and enter. The game remembers your name and weapon in `localStorage`.
 - **Rooms and sharing.** The default room is Yard 01. `?room=your-room` opens a private room name, and the **Share** button sends the link via the native share sheet, clipboard or a copy prompt. Up to 12 humans per room plus bots.
 - **Kill feed and scoreboard.** The live leaderboard sorts by kills, then score. Score is damage dealt plus 100 per kill. Kill credit always goes to the weapon that landed the last hit.
-- **Respawn.** Fall and you respawn after 3 seconds with 2 seconds of spawn protection. Attacking removes your protection.
+- **Respawn.** Fall and you respawn after 2 seconds with 2 seconds of spawn protection. Attacking removes your protection.
 - **Clean, de-crammed HUD.** One font family and one palette (deep navy with gold, teal and violet accents) across the game. On a phone the screen keeps only what you need: a small health + weapon card, the minimap, a collapsible ranks panel, a thin fading kill feed, and the six-weapon dock. The weapon info panel folds into the dock on small screens, and the action button shows the cooldown time. All controls are at least 44 px, safe-area insets are respected, and the layout is checked at 360 x 640, 390 x 844, a landscape phone and desktop with no overlap or sideways scroll.
 - **Phone first.** The left pad moves, drag the yard to look, tap the yard or a rival to aim and attack, and use the round action button (tap or hold to charge). **NEXT**, **BLOCK** and the bottom dock switch or guard. Sound, copy-link and a compact controls reminder sit under the ranks panel. Desktop uses WASD, mouse and keyboard.
 - **No accounts, no payments, no database.** One process serves the client and WebSocket endpoint.
@@ -81,13 +85,16 @@ The collision boxes and line-of-sight rules for every wall, pillar, ruin, crate,
 
 | Input | Action |
 | --- | --- |
-| Left pad | Move around the arena |
-| Tap rival / FIRE button | Attack (tap the yard to aim) |
-| Hold FIRE | Charge Mjolnir or the unibeam |
-| Drag the yard | Look around |
-| Hold BLOCK | Guard with the shield (70% less damage, slower movement) |
-| Dock buttons / NEXT | Swap weapon (0.48 s pause) |
+| Left thumb (anywhere on the left half) | A floating stick appears under your thumb. Move the knob to walk. |
+| Right side: drag | Aim. A gold line on the floor shows where you will throw. Release to fire there. |
+| Right side: tap | Fire at the nearest rival in front (soft lock cone, auto-face) |
+| BLAST button | Fire at the locked rival while you keep moving with the left thumb |
+| Hold BLAST (Mjolnir, Repulsor) | Charge, release for lightning or the unibeam |
+| Hold BLOCK (Shield) | Guard (70% less damage, slower movement) |
+| Dock buttons | Tap to swap weapon at once (0.48 s pause), name + cooldown shown |
 | Gold lightning | Walk over it to cut every cooldown by 2.6 s |
+
+The first spawn shows a short "How to fight" card that you can skip with **Got it**; it never shows again.
 
 ## Weapons (PvP balance)
 
@@ -102,7 +109,7 @@ All numbers live in [`shared/balance.json`](shared/balance.json) and are used by
 | Infinity Gauntlet | Close-range snap | 12 s | 60 damage in radius 5.5 around the caster |
 | Sling Ring | Portal strike at a target point | 2.6 s | 42 damage, radius 3, lands 550 ms after cast, cast range 16 |
 
-Arena rules: 100 HP, move speed 5.6, player collision radius 0.42, swap pause 0.48 s, respawn 3 s, spawn protection 2 s, kill bonus 100. Hits push the victim back a little (more for heavy weapons), and cooldowns were lengthened in round 5 so a fight lasts a few seconds instead of one shot. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
+Arena rules: 100 HP, move speed 5.6, player collision radius 0.42, swap pause 0.48 s, respawn 2 s, spawn protection 2 s, kill bonus 100. New humans get a 20 s warm-up: bots aim wider, shoot slower and deal 55% damage to them. Crates and crystals never block movement; only walls and pillars do. Hits push the victim back a little (more for heavy weapons), and cooldowns were lengthened in round 5 so a fight lasts a few seconds instead of one shot. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
 
 Bots use the same weapons and rules with small handicaps: 0.85 × damage, 1.3 × cooldown, 0.88 × speed and a random aim spread of about 1 unit. Shield bots guard for a moment when they are hurt at low health. Bots prefer a target that no other bot is already chasing, so the whole yard does not swarm one player. Spawn points are picked as far as possible from living fighters, so respawns land away from a fight.
 
@@ -188,6 +195,7 @@ src/
   styles.css            Full-screen game UI styles
 tests/
   multiplayer.test.mjs  End-to-end WebSocket tests (npm run test:mp)
+public/fonts/           Barlow and Barlow Condensed woff2 (SIL OFL 1.1, see docs/ASSETS.md), served locally
 public/models/          Shipped CC0 GLB models (see docs/ASSETS.md), built by scripts/build-assets.mjs
 scripts/build-assets.mjs  Prunes, resizes and meshopt-compresses the CC0 source models
 docs/ASSETS.md          Model sources, authors and licences (all CC0 1.0)
@@ -201,12 +209,37 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 - **Server authority.** `server/arena.mjs` owns player positions, collision, health, cooldowns, weapon swaps, bots, pickups, projectiles, the delayed sling strike, kills and respawns. Clients send small intent messages (`input` with a sequence number, `attack`, `block`, `switch`).
 - **Light snapshots.** Each 20 Hz snapshot is a list of short tuples `[id, x, z, facing, hp, flags]`; a fighter's weapon, kills, deaths, score and name are appended only when they changed. Every 100 ms each human also gets a private `me` message with own cooldowns, swap pause, respawn countdown and the position + input sequence ack. That keeps a six-fighter snapshot around a few hundred bytes.
 - **Prediction and reconciliation.** The client moves its own fighter at once, records the predicted position for every input sequence, and compares it with the server position carried by each `me` ack. Small differences are spread over the next frames (ease factor 10/s, ignore below 0.12 units); only a real teleport such as a respawn or unstuck jump snaps. Other fighters play their snapshot samples 90 ms in the past and slide between the two surrounding samples.
-- **Bots on the server.** Each room keeps its fighter count near six. Bots pick a target, steer toward their weapon's preferred range with strafing and obstacle detours, respect line of sight, fire with an aim spread and a reaction delay, swap weapons through the same swap-delay path as humans, and respawn after 3 seconds.
+- **Bots on the server.** Each room keeps its fighter count near six. Bots pick a target, steer toward their weapon's preferred range with strafing and obstacle detours, respect line of sight, fire with an aim spread and a reaction delay, swap weapons through the same swap-delay path as humans, and respawn after 2 seconds.
 - **Shared world and balance.** `shared/balance.json` is imported by the server, the client, the minimap and the tests, so the arena walls, damage numbers, ranges, cooldowns, bot handicaps and pickup values cannot drift apart.
 - **Weapon identity.** Each attack is resolved on the server with a weapon id. Damage events carry the attacker and weapon, and the killing blow assigns the kill and the 100-point bonus to that weapon.
 - **Rendering.** Three.js renders the arena, rigged heroes, weapons, pickups, particles and beams with fog and no shadow maps. Fighters are skinned CC0 models animated with `AnimationMixer` (crossfade idle / run / block, one-shot attack, hit and death), with a colour tint and a ground ring per player. Weapons sit on hand-bone mounts. Materials use small procedural canvas textures plus soft contact-shadow planes, and glow is drawn with additive sprites. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.
 - **Real models, with fallback.** The entry screen loads about 2.1 MB of compressed models (meshopt) lazily with a progress bar. If a file fails to load, the game logs a warning and uses the procedural fighter or weapon instead, so play never blocks.
 - **Hit feel.** Hits spark, flash the victim, show floating damage numbers (red when you are hit), push the target back and shake the camera a little on heavy blows. Kills show a score popup, a kill sound and named streaks (Double Kill, Triple Threat, Rampage, Unstoppable, Legendary). A respawn shows a short READY popup with the spawn shield, and the death card names your killer and shows a quick tip.
+
+## Round 7: easy controls, smoother frames, a real art direction
+
+**Controls.** Left half of the phone screen is a floating move stick: it appears where the thumb lands, has a wide dead zone and a clear knob. The right half is one gesture: drag to aim (a gold line on the floor shows the path, soft-locked to the closest rival in front), release to fire there; a tap fires at the nearest rival. A big BLAST button fires at the lock while the left thumb keeps moving. Aim assist picks the closest rival in a generous cone and the hero turns to face the aim, so a throw never goes to nothing. Desktop fires on mouse press at once for instant weapons and keeps hold-to-charge for Mjolnir and Repulsor.
+
+**Camera.** Smooth follow with a small look-ahead toward the aim, fixed height, and a boot pass that tests the camera ray against the yard walls so the hero is not hidden by props. Crates and crystals are no longer collision obstacles (client and server use the same `playerObstacles` list from `shared/world.mjs`).
+
+**Speed.** Measured in a cloud Chromium (software GL, so absolute numbers are low; use them as before/after):
+
+| 390 x 844, 6 fighters in a fight | Round 6 | Round 7 |
+| --- | --- | --- |
+| Frames per second | 6.7 | 15.9 |
+| Average frame | 148.6 ms | 63.0 ms |
+| p95 frame | 200 ms | 83.3 ms |
+| Worst frame | 250 ms | 116.8 ms |
+| Game logic per frame | 0.91 ms | 0.84 ms |
+| Scene meshes | 1927 | 907 |
+| Lights | 11 | 5 |
+
+- Static yard geometry is merged by material into 28 meshes; all static glows became one additive point cloud; shared materials for flames, cords and lanterns; no real-time shadows (contact blobs only).
+- Phone pixel ratio capped at 1.25 (desktop 1.5), no antialias on phone, fog and one FX point light instead of three.
+- Minimap rebuilds its dot arrays 10 times a second and the React panel only re-renders when those change; the HUD is plain DOM with no backdrop blur.
+- Play is ready in about 1.6 s on the test line (models load in parallel behind the entry screen).
+
+**UI.** One style everywhere ("Forge"): Barlow Condensed for display, Barlow for body, both self-hosted; navy and gold, sharp corners, chamfered panels, 2px outlines, hard offset shadows, no glass cards or soft gradients. New join screen (big title, name, six weapon cards with model previews, one Play button), new HUD (score strip, weapon card with HP bar, compact minimap, ranks, short kill feed, six-button dock with cooldown bars and timers, BLAST/BLOCK buttons). Copy was cut to short labels. Layout checked at 360 x 640, 390 x 844, 844 x 390 and 1280 x 800 with no overlapping panels.
 
 ## Round 6: real 3D models
 
@@ -227,6 +260,6 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 
 ## Notes
 
-- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included. Third-party models are CC0 1.0 only: KayKit Adventurers by Kay Lousberg and Kenney Blaster Kit by Kenney (details in [docs/ASSETS.md](docs/ASSETS.md)).
-- Version 6.0.0. Tests: `npm run test:mp` (26 checks).
+- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included. Third-party models are CC0 1.0 only: KayKit Adventurers by Kay Lousberg and Kenney Blaster Kit by Kenney. Fonts are Barlow and Barlow Condensed under the SIL Open Font License 1.1. Details in [docs/ASSETS.md](docs/ASSETS.md).
+- Version 7.0.0. Tests: `npm run test:mp` (26 checks).
 - Live site: https://marvel-weapons-io.onrender.com/ (Render free plan, `render.yaml`). Health check: https://marvel-weapons-io.onrender.com/health.

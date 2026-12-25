@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import balance from '../../shared/balance.json';
-import { resolveCircle as resolveWorldCircle } from '../../shared/world.mjs';
+import { playerObstacles, resolveCircle as resolveWorldCircle } from '../../shared/world.mjs';
 import { Predictor } from '../../shared/netcode.mjs';
 import { AudioSynth } from './audio';
 import {
@@ -50,6 +50,7 @@ const W = balance.weapons;
 const WEAPON_IDS = Object.keys(W) as WeaponId[];
 const OBS = balance.obstacles as { x: number; z: number; w: number; d: number; h: number; kind: string }[];
 const PLAYER_R = balance.playerRadius;
+const OBS_PLAYER = playerObstacles(OBS); // crates and crystals never block fighters
 const SWAP_MS = balance.swapMs;
 const PICK = balance.pickups;
 
@@ -454,7 +455,23 @@ export class ArenaClient {
   private pressAuto = true;
   private pressSource: 'pointer' | 'action' | 'key' = 'pointer';
   private pressGround = new THREE.Vector3(0, 1.2, -5);
+  private pressCone = false;
   private pressStartTime = 0;
+  // Round 7: phone aim gesture, aim assist and aim line
+  private touchMode = false;
+  private touchDragging = false;
+  private touchAimStartX = 0;
+  private touchAimStartY = 0;
+  private touchAimPoint = new THREE.Vector3(0, 1.2, -5);
+  private touchAimUntil = 0;
+  private dragAim = new THREE.Vector3(0, 1.2, -5);
+  private aimLine!: THREE.Mesh;
+  private aheadX = 0;
+  private aheadZ = 0;
+  private camFocus = new THREE.Vector3(0, 2.35, 0.4);
+  private lastMapEmit = -1;
+  private mapBlips: MapBlip[] = [];
+  private mapPickups: MapPickup[] = [];
   private hoverGround = new THREE.Vector3(0, 1.2, -5);
   private keys = new Set<string>();
   private joyX = 0;
@@ -492,6 +509,7 @@ export class ArenaClient {
     this.canvas = canvas;
     this.cb = cb;
     this.isMobile = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 820;
+    this.touchMode = this.isMobile;
     this.setupScene();
     this.setupHelpers();
     this.setupInput();
@@ -808,6 +826,12 @@ export class ArenaClient {
     this.protected = false;
     this.localAlive = true;
     this.lastHudEmit = -1;
+    this.lastMapEmit = -1;
+    this.mapBlips = [];
+    this.mapPickups = [];
+    this.touchAimUntil = 0;
+    this.aheadX = 0;
+    this.aheadZ = 0;
   }
 
   /**
@@ -1201,7 +1225,7 @@ export class ArenaClient {
   private setupScene(): void {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: !this.isMobile,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1220,7 +1244,7 @@ export class ArenaClient {
     this.dust = new ParticlePool(760, false);
     this.scene.add(this.dust.points);
 
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 1; i++) {
       const light = new THREE.PointLight('#ffffff', 0, 28, 2);
       light.position.set(0, 3, 0);
       this.scene.add(light);
@@ -1298,6 +1322,24 @@ export class ArenaClient {
     }
     this.aimMarker.position.set(0, 0.06, -5.2);
     this.scene.add(this.aimMarker);
+
+    // Aim line: a thin strip on the floor from the hero to the aim point.
+    const lineGeo = new THREE.PlaneGeometry(0.1, 1, 1, 4);
+    lineGeo.rotateX(-Math.PI / 2);
+    lineGeo.translate(0, 0, 0.5);
+    const lineMat = new THREE.MeshBasicMaterial({
+      color: '#ffd166',
+      transparent: true,
+      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    });
+    this.aimLine = new THREE.Mesh(lineGeo, lineMat);
+    this.aimLine.visible = false;
+    this.aimLine.renderOrder = 2;
+    this.scene.add(this.aimLine);
 
     // Local shield guard dome
     this.blockDome = new THREE.Group();
@@ -2043,18 +2085,37 @@ export class ArenaClient {
     this.audio.unlock();
   }
 
-  pressAction(): void {
-    if (!this.joined || this.pressing) return;
-    this.audio.unlock();
+  private pressAt(ground: THREE.Vector3, auto: boolean, source: 'pointer' | 'action' | 'key', cone = false): void {
     this.pressing = true;
-    this.pressSource = 'action';
-    this.pressAuto = true;
-    this.pressGround.copy(this.groundFromAuto());
+    this.pressSource = source;
+    this.pressAuto = auto;
+    this.pressCone = cone;
+    this.pressGround.copy(ground);
     this.pressStartTime = this.elapsed;
     this.charging = false;
     this.charge = 0;
     this.chargeWeapon = null;
+  }
+
+  pressAction(): void {
+    if (!this.joined || this.pressing) return;
+    this.audio.unlock();
     this.dragging = false;
+    this.pressAt(this.groundFromAuto(), true, 'action');
+  }
+
+  /** Phone gesture shot: tap = nearest rival, drag-release = toward the aim point. */
+  private fireTouch(raw: THREE.Vector3, auto: boolean): void {
+    if (!this.joined || !this.localAlive) return;
+    if (this.swapRemainingMs() > 0.5 || this.effectiveCdMs() > 0.5) {
+      this.audio.dud();
+      return;
+    }
+    const probe = this.resolveAim(raw, auto, !auto);
+    this.touchAimPoint.copy(probe.ground);
+    this.touchAimUntil = this.elapsed + 1.1;
+    this.pressAt(raw, auto, 'pointer', !auto);
+    this.endPress(false);
   }
 
   releaseAction(): void {
@@ -2300,6 +2361,8 @@ export class ArenaClient {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (this.pointerDown) return;
     this.audio.unlock();
+    if (e.pointerType !== 'mouse' && this.touchMode && e.clientX < this.width * 0.5) return; // left half = move stick
+    this.updatePointerNdc(e);
     this.pointerDown = true;
     this.pointerId = e.pointerId;
     this.pointerType = e.pointerType;
@@ -2313,42 +2376,48 @@ export class ArenaClient {
     this.pointerDownX = e.clientX;
     this.pointerDownY = e.clientY;
     this.dragging = false;
-    this.canvas.style.cursor = 'grabbing';
+    this.touchDragging = false;
+    this.touchAimStartX = e.clientX;
+    this.touchAimStartY = e.clientY;
     if (e.pointerType === 'mouse') {
-      this.updatePointerNdc(e);
+      this.canvas.style.cursor = 'grabbing';
       this.usingPointerAim = true;
-    } else {
-      this.usingPointerAim = false;
+      // Click fires at once; Mjolnir and the Repulsor keep the button down to charge.
+      this.dragAim.copy(this.groundFromNdc(this.pointerNdc.x, this.pointerNdc.y) ?? this.groundFromAuto());
+      this.pressAt(this.dragAim, false, 'pointer');
+      if (this.weapon !== 'mjolnir' && this.weapon !== 'repulsor') this.endPress(false);
+      return;
     }
-    if (this.pressing) return;
-    const g = this.groundFromClient(e.clientX, e.clientY) ?? this.groundFromAuto();
-    this.pressGround.copy(g);
-    this.pressAuto = false;
-    this.pressSource = 'pointer';
-    this.pressStartTime = this.elapsed;
-    this.pressing = true;
-    this.charging = false;
-    this.charge = 0;
-    this.chargeWeapon = null;
+    // Touch: the right side is one aim-and-fire gesture. Drag to aim, release to shoot.
+    this.usingPointerAim = true;
+    this.touchAimUntil = 0;
   };
 
   private onCanvasPointerMove = (e: PointerEvent): void => {
     if (!this.joined) return;
     if (this.pointerDown && e.pointerId === this.pointerId) {
-      const dx = e.clientX - this.pointerLastX;
-      const dy = e.clientY - this.pointerLastY;
-      this.pointerLastX = e.clientX;
-      this.pointerLastY = e.clientY;
-      if (!this.dragging && Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 8) {
-        this.dragging = true;
-        if (this.pressing) {
-          this.pressing = false;
-          this.cancelCharging();
+      if (e.pointerType === 'mouse') {
+        const dx = e.clientX - this.pointerLastX;
+        const dy = e.clientY - this.pointerLastY;
+        this.pointerLastX = e.clientX;
+        this.pointerLastY = e.clientY;
+        if (!this.dragging && Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 8) {
+          this.dragging = true;
+          if (this.pressing) {
+            this.pressing = false;
+            this.cancelCharging();
+          }
         }
+        if (this.dragging) {
+          this.cameraYawTarget -= dx * 0.0042;
+          this.cameraPitchTarget = clamp(this.cameraPitchTarget + dy * 0.003, 0.06, 0.6);
+        }
+        return;
       }
-      if (this.dragging) {
-        this.cameraYawTarget -= dx * 0.0042;
-        this.cameraPitchTarget = clamp(this.cameraPitchTarget + dy * 0.003, 0.06, 0.6);
+      // Touch aim: the aim point follows the finger.
+      this.updatePointerNdc(e);
+      if (!this.touchDragging && Math.hypot(e.clientX - this.touchAimStartX, e.clientY - this.touchAimStartY) > 12) {
+        this.touchDragging = true;
       }
       return;
     }
@@ -2366,21 +2435,31 @@ export class ArenaClient {
     } catch {
       /* ignore */
     }
-    this.canvas.style.cursor = 'grab';
+    this.updatePointerNdc(e);
     if (e.pointerType === 'mouse') {
-      this.updatePointerNdc(e);
+      this.canvas.style.cursor = 'grab';
       this.usingPointerAim = true;
+      const wasDragging = this.dragging;
+      this.dragging = false;
+      if (wasDragging) return;
+      if (this.pressing && this.pressSource === 'pointer') this.endPress(false);
+      return;
     }
-    const wasDragging = this.dragging;
-    this.dragging = false;
-    if (wasDragging) return;
-    if (this.pressing && this.pressSource === 'pointer') this.endPress(false);
+    // Touch gesture ends. A drag fires toward the aim point; a short tap fires at the nearest rival.
+    const dragged = this.touchDragging;
+    this.touchDragging = false;
+    this.usingPointerAim = false;
+    const raw = this.groundFromNdc(this.pointerNdc.x, this.pointerNdc.y) ?? this.groundFromAuto();
+    if (dragged) this.fireTouch(raw, false);
+    else this.fireTouch(this.groundFromAuto(), true);
   };
 
   private onCanvasPointerCancel = (e: PointerEvent): void => {
     if (!this.pointerDown || e.pointerId !== this.pointerId) return;
     this.pointerDown = false;
     this.dragging = false;
+    this.touchDragging = false;
+    this.usingPointerAim = false;
     this.canvas.style.cursor = 'grab';
     if (this.pressing && this.pressSource === 'pointer') this.endPress(true);
   };
@@ -2395,7 +2474,7 @@ export class ArenaClient {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     this.aspect = Math.max(0.35, this.width / this.height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.6 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.5));
     this.renderer.setSize(this.width, this.height, false);
     this.camera.aspect = this.aspect;
     this.camera.fov = this.aspect < 0.8 ? 60 : 54;
@@ -2406,6 +2485,30 @@ export class ArenaClient {
     if (this.dust) this.dust.setViewport(viewH, this.camera.fov);
   }
 
+  /** Shorten the camera arm while a wall or tall prop sits between the hero and the lens. */
+  private clearCameraDistance(fx: number, fz: number, yaw: number, cp: number, sp: number, maxD: number): number {
+    const sx = Math.sin(yaw) * cp;
+    const sz = Math.cos(yaw) * cp;
+    for (let t = 1; t >= 0.34; t -= 0.06) {
+      const d = maxD * t;
+      let blocked = false;
+      for (const k of [1, 0.82, 0.62]) {
+        const px = fx + sx * d * k;
+        const pz = fz + sz * d * k;
+        const py = 2.9 + sp * d * k;
+        for (const o of OBS) {
+          if (Math.abs(px - o.x) < o.w / 2 + 0.35 && Math.abs(pz - o.z) < o.d / 2 + 0.35 && py < o.h + 0.45) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) break;
+      }
+      if (!blocked) return d;
+    }
+    return maxD * 0.34;
+  }
+
   private updateCamera(dt: number, snap = false): void {
     if (snap) {
       this.cameraYaw = this.cameraYawTarget;
@@ -2414,19 +2517,27 @@ export class ArenaClient {
       this.cameraYaw = damp(this.cameraYaw, this.cameraYawTarget, 14, dt);
       this.cameraPitch = damp(this.cameraPitch, this.cameraPitchTarget, 14, dt);
     }
-    const D = this.cameraD;
     const cp = Math.cos(this.cameraPitch);
     const sp = Math.sin(this.cameraPitch);
-    const ax = this.playerPos.x;
+    const ax = this.playerPos.x + this.aheadX;
     const ay = 2.35;
-    const az = this.playerPos.z;
+    const az = this.playerPos.z + this.aheadZ;
+    if (snap) {
+      this.camFocus.set(ax, ay, az);
+    } else {
+      this.camFocus.x = damp(this.camFocus.x, ax, 9, dt);
+      this.camFocus.z = damp(this.camFocus.z, az, 9, dt);
+    }
+    const fx = this.camFocus.x;
+    const fz = this.camFocus.z;
     const yaw = this.cameraYaw;
-    let cx = ax + Math.sin(yaw) * cp * D;
-    let cy = ay + 0.55 + sp * D + Math.sin(this.elapsed * 0.7) * 0.035;
-    let cz = az + Math.cos(yaw) * cp * D;
-    const lx = ax - Math.sin(yaw) * 10.2;
+    const D = this.clearCameraDistance(fx, fz, yaw, cp, sp, this.cameraD);
+    let cx = fx + Math.sin(yaw) * cp * D;
+    let cy = ay + 0.55 + sp * D + Math.sin(this.elapsed * 0.7) * 0.03;
+    let cz = fz + Math.cos(yaw) * cp * D;
+    const lx = fx - Math.sin(yaw) * 10.2;
     const ly = ay - 0.95;
-    const lz = az - Math.cos(yaw) * 10.2;
+    const lz = fz - Math.cos(yaw) * 10.2;
     const sh = this.shake * this.shake;
     cx += Math.sin(this.elapsed * 67) * 0.34 * sh;
     cy += Math.cos(this.elapsed * 59) * 0.24 * sh;
@@ -2484,18 +2595,60 @@ export class ArenaClient {
     );
   }
 
-  private resolveAim(raw: THREE.Vector3, auto: boolean): AimResult {
+  private resolveAim(raw: THREE.Vector3, auto: boolean, cone = false): AimResult {
     let best: Actor | null = null;
-    let bestD = Infinity;
-    for (const a of this.actors.values()) {
-      if (!a.alive || a.isLocal) continue;
-      const d = Math.hypot(a.pos.x - raw.x, a.pos.z - raw.z);
-      if (d < bestD) {
-        bestD = d;
-        best = a;
+    if (auto) {
+      // Auto-aim: nearest living rival, strongly preferring rivals in front of the hero.
+      let bestScore = Infinity;
+      const cfx = -Math.sin(this.cameraYaw);
+      const cfz = -Math.cos(this.cameraYaw);
+      for (const a of this.actors.values()) {
+        if (!a.alive || a.isLocal) continue;
+        const dx = a.pos.x - this.playerPos.x;
+        const dz = a.pos.z - this.playerPos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 24) continue;
+        const front = d > 0.01 ? (dx * cfx + dz * cfz) / d : 1;
+        const score = d + (front > 0.1 ? 0 : 22);
+        if (score < bestScore) {
+          bestScore = score;
+          best = a;
+        }
+      }
+    } else if (cone) {
+      // Soft lock cone: while the right thumb drags, snap to a rival near the aim direction.
+      const adx = raw.x - this.playerPos.x;
+      const adz = raw.z - this.playerPos.z;
+      const alen = Math.hypot(adx, adz);
+      let bestScore = Infinity;
+      for (const a of this.actors.values()) {
+        if (!a.alive || a.isLocal) continue;
+        const dx = a.pos.x - this.playerPos.x;
+        const dz = a.pos.z - this.playerPos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 22) continue;
+        const cos = alen > 0.4 && d > 0.01 ? (dx * adx + dz * adz) / (d * alen) : 0;
+        const limit = d < 4.5 ? -0.25 : 0.87; // about 30 degrees, generous up close
+        if (cos < limit) continue;
+        const score = d + (1 - cos) * 7;
+        if (score < bestScore) {
+          bestScore = score;
+          best = a;
+        }
+      }
+    } else {
+      // Mouse aim: light magnetism around the cursor so a near miss still counts.
+      let bestD = 3.0;
+      for (const a of this.actors.values()) {
+        if (!a.alive || a.isLocal) continue;
+        const d = Math.hypot(a.pos.x - raw.x, a.pos.z - raw.z);
+        if (d < bestD) {
+          bestD = d;
+          best = a;
+        }
       }
     }
-    if (best && (auto || bestD <= 2.85)) {
+    if (best) {
       return {
         ground: new THREE.Vector3(best.pos.x, 1.2, best.pos.z),
         point: new THREE.Vector3(best.pos.x, 1.45, best.pos.z),
@@ -2573,14 +2726,28 @@ export class ArenaClient {
     this.updatePickups(dt);
 
     let raw: THREE.Vector3;
+    let auto = false;
+    let cone = false;
     if (this.usingPointerAim) {
       raw = this.groundFromNdc(this.pointerNdc.x, this.pointerNdc.y) ?? this.groundFromAuto();
+      cone = this.touchMode && this.pointerDown;
+    } else if (this.touchAimUntil > this.elapsed) {
+      raw = this.touchAimPoint;
     } else {
       raw = this.groundFromAuto();
+      auto = this.touchMode;
     }
-    this.hoverGround.copy(raw);
-    let activeAim = this.resolveAim(raw, !this.usingPointerAim);
-    if (this.pressing) activeAim = this.resolveAim(this.pressGround, this.pressAuto);
+    let activeAim = this.resolveAim(raw, auto, cone);
+    if (this.pressing) activeAim = this.resolveAim(this.pressGround, this.pressAuto, this.pressCone);
+    this.hoverGround.copy(activeAim.point);
+    // Look-ahead: drift the camera slightly toward where the hero aims.
+    const adx = activeAim.point.x - this.playerPos.x;
+    const adz = activeAim.point.z - this.playerPos.z;
+    const alen = Math.hypot(adx, adz);
+    const laX = alen > 0.3 ? (adx / alen) * Math.min(0.85, alen * 0.3) : 0;
+    const laZ = alen > 0.3 ? (adz / alen) * Math.min(0.85, alen * 0.3) : 0;
+    this.aheadX = damp(this.aheadX, laX, 4, dt);
+    this.aheadZ = damp(this.aheadZ, laZ, 4, dt);
 
     this.inputAcc += dt;
     if (this.inputAcc >= 0.05) {
@@ -2605,7 +2772,8 @@ export class ArenaClient {
     this.updateFx(dt);
     this.sparks.update(dt);
     this.dust.update(dt);
-    this.yard.update(this.elapsed, dt, this.playerPos.x, this.playerPos.z);
+    const viewPx = this.height * this.renderer.getPixelRatio() * this.camera.projectionMatrix.elements[5] * 0.5;
+    this.yard.update(this.elapsed, dt, this.playerPos.x, this.playerPos.z, viewPx);
     this.updateFxLights(dt);
     this.emitHud(false);
   }
@@ -2654,7 +2822,7 @@ export class ArenaClient {
 
   /** Same circle-vs-box collision, slide and unstuck rule as the server (shared/world.mjs), so prediction matches. */
   private resolveLocalCircle(pos: { x: number; z: number }): void {
-    resolveWorldCircle(pos, PLAYER_R, OBS, A, 4);
+    resolveWorldCircle(pos, PLAYER_R, OBS_PLAYER, A, 4);
   }
 
   private sendInput(aim: AimResult): void {
@@ -2779,7 +2947,9 @@ export class ArenaClient {
     const src = this.pressSource;
     const ground = this.pressGround.clone();
     const auto = this.pressAuto;
+    const cone = this.pressCone;
     this.pressing = false;
+    this.pressCone = false;
     this.charging = false;
     this.charge = 0;
     this.chargeWeapon = null;
@@ -2788,7 +2958,7 @@ export class ArenaClient {
     if (src === 'pointer' && this.pointerType !== 'mouse') this.usingPointerAim = false;
     if (cancelled) return;
     if (!this.localAlive) return;
-    const aim = this.resolveAim(ground, auto);
+    const aim = this.resolveAim(ground, auto, cone);
     if (wasCharging && cw) this.fireLocal(true, aim, ch);
     else this.fireLocal(false, aim, 0);
   }
@@ -2913,21 +3083,27 @@ export class ArenaClient {
     const cooldowns = emptyCooldowns();
     for (const id of WEAPON_IDS) cooldowns[id] = this.weaponCdMs(id);
     const swapMs = this.swapRemainingMs();
-    const minimap: MapBlip[] = [...this.actors.values()].map((a) => ({
-      id: a.id,
-      x: a.isLocal ? this.playerPos.x : a.pos.x,
-      z: a.isLocal ? this.playerPos.z : a.pos.z,
-      facing: a.facing,
-      bot: a.isBot,
-      isMe: a.isLocal,
-      alive: a.alive,
-      hp: a.hp,
-      weapon: a.weapon,
-    }));
-    const pickups: MapPickup[] = [];
-    for (const pk of this.pickups.values()) {
-      if (pk.active) pickups.push({ id: pk.id, x: pk.x, z: pk.z });
+    // The map is redrawn 10 times a second, not 20, and keeps the same arrays in between.
+    if (force || this.elapsed - this.lastMapEmit >= 0.1) {
+      this.lastMapEmit = this.elapsed;
+      this.mapBlips = [...this.actors.values()].map((a) => ({
+        id: a.id,
+        x: a.isLocal ? this.playerPos.x : a.pos.x,
+        z: a.isLocal ? this.playerPos.z : a.pos.z,
+        facing: a.facing,
+        bot: a.isBot,
+        isMe: a.isLocal,
+        alive: a.alive,
+        hp: a.hp,
+        weapon: a.weapon,
+      }));
+      this.mapPickups = [];
+      for (const pk of this.pickups.values()) {
+        if (pk.active) this.mapPickups.push({ id: pk.id, x: pk.x, z: pk.z });
+      }
     }
+    const minimap = this.mapBlips;
+    const pickups = this.mapPickups;
     const hud: ArenaHud = {
       myId: this.myId,
       name: this.myName,
@@ -2962,7 +3138,24 @@ export class ArenaClient {
 
   private updateAimMarker(dt: number, aim: AimResult): void {
     this.aimMarker.visible = this.joined && this.localAlive;
-    if (!this.aimMarker.visible) return;
+    if (!this.aimMarker.visible) {
+      this.aimLine.visible = false;
+      return;
+    }
+    // Visible aim line: while dragging on the phone, while a finger aims, or when a rival is locked.
+    const showLine = !!aim.target || (this.touchMode && (this.touchDragging || this.touchAimUntil > this.elapsed));
+    const ldx = aim.marker.x - this.playerPos.x;
+    const ldz = aim.marker.z - this.playerPos.z;
+    const llen = Math.hypot(ldx, ldz);
+    if (showLine && llen > 0.7) {
+      this.aimLine.visible = true;
+      this.aimLine.position.set(this.playerPos.x, 0.055, this.playerPos.z);
+      this.aimLine.rotation.y = Math.atan2(ldx, ldz);
+      this.aimLine.scale.z = llen;
+      (this.aimLine.material as THREE.MeshBasicMaterial).opacity = aim.target ? 0.6 : 0.36 + 0.1 * Math.sin(this.elapsed * 9);
+    } else {
+      this.aimLine.visible = false;
+    }
     this.aimMarker.position.set(aim.marker.x, 0.06, aim.marker.z);
     this.aimMarker.rotation.y += dt * (aim.target ? 1.1 : 0.45);
     const actor = this.selectedActor();
@@ -3004,8 +3197,9 @@ export class ArenaClient {
     }
   }
 
-  private triggerLight(index: number, pos: THREE.Vector3, color: string, peak: number, life: number, flicker = false): void {
-    const l = this.fxLights[index];
+  private triggerLight(_index: number, pos: THREE.Vector3, color: string, peak: number, life: number, flicker = false): void {
+    // One pooled point light: every extra light re-runs in every lit fragment, so we keep just one.
+    const l = this.fxLights[0];
     if (!l) return;
     l.light.position.copy(pos);
     l.light.color.set(color);

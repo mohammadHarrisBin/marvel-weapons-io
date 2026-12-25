@@ -3,6 +3,12 @@
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
+/** Obstacles that block fighters. Small props (crates, crystals) are walked through; only walls and tall props block. */
+const SMALL_PROPS = new Set(['crate', 'crystal']);
+export function playerObstacles(obstacles) {
+  return obstacles.filter((o) => !SMALL_PROPS.has(o.kind));
+}
+
 /** True when a circle of radius `margin` centred on (x,z) touches any obstacle box (round corners, same test as colliding). */
 export function pointBlocked(x, z, margin, obstacles) {
   for (const o of obstacles) {

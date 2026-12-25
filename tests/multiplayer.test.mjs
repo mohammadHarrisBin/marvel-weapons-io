@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { startServer } from '../server/index.mjs';
 import balance from '../shared/balance.json' with { type: 'json' };
-import { resolveCircle, isFree, pointBlocked } from '../shared/world.mjs';
+import { playerObstacles, resolveCircle, isFree, pointBlocked } from '../shared/world.mjs';
 import { Predictor } from '../shared/netcode.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -12,6 +12,7 @@ const WEAPON_IDS = Object.keys(balance.weapons);
 const ARENA = balance.arena;
 const OBS = balance.obstacles;
 const PLAYER_R = balance.playerRadius;
+const PLAYER_OBS = playerObstacles(OBS);
 
 class Client {
   constructor(url, name, weapon, room) {
@@ -292,7 +293,7 @@ function layoutChecks() {
   // Arena is big and the middle is open for fights.
   const side = ARENA.xMax - ARENA.xMin;
   assert.ok(side >= 150, `arena should be at least 150 units wide, got ${side}`);
-  assert.equal(balance.version, 6);
+  assert.equal(balance.version, 7);
   assert.ok(PLAYER_R <= 0.45, `player collision radius should be small, got ${PLAYER_R}`);
   for (let ring = 4; ring <= 8; ring += 1) {
     for (let i = 0; i < 24; i++) {
@@ -726,7 +727,7 @@ async function main() {
     const aAfter = afterRespawn.players.find((p) => p.id === a.id);
     assert.equal(aAfter.kills, 1);
     assert.equal(bAfter.deaths, 1);
-    pass('dead player respawned after 3s with full health and spawn protection');
+    pass('dead player respawned after 2s with full health and spawn protection');
 
     // 9. Rooms are isolated and duplicate names get a suffix.
     const c = new Client(url, 'Alpha', 'sling', 'other-yard');
@@ -795,18 +796,42 @@ async function main() {
     pass('Sling Ring portal fires after a delay and lands AoE damage');
 
     // 11. Lightning pickup: walking over it cuts every weapon cooldown and moves the pickup.
-    a.send({ t: 'switch', weapon: 'gauntlet' });
+    // Bots roam the yard, so make sure Alpha is alive (respawn takes 2 s) before the snap.
     await a.waitState(
       (s) => {
         const pa = a.me(s);
-        return pa && pa.weapon === 'gauntlet' && pa.swap === 0;
+        return pa && pa.alive;
       },
-      { timeout: 2500, label: 'A gauntlet ready to swap' },
+      { timeout: 8000, label: 'A alive for the gauntlet snap' },
     );
-    await sleep(70);
-    const sinceSnapA = a.messages.length;
-    a.send({ t: 'attack', aimX: a.latestState().players.find((p) => p.id === a.id).x + 1, aimZ: a.latestState().players.find((p) => p.id === a.id).z, charge: 0 });
-    await a.waitFor((m) => m.t === 'fx' && m.k === 'snap' && m.by === a.id, { label: 'gauntlet snap', since: sinceSnapA });
+    a.send({ t: 'switch', weapon: 'gauntlet' });
+    // Bots may kill the idle client mid-test; respawn takes 2 s, so retry the snap until it lands.
+    let sinceSnapA = a.messages.length;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await a.waitState(
+        (s) => {
+          const pa = a.me(s);
+          return pa && pa.alive && pa.weapon === 'gauntlet' && pa.swap === 0;
+        },
+        { timeout: 8000, label: 'A gauntlet ready to swap' },
+      );
+      await sleep(70);
+      sinceSnapA = a.messages.length;
+      const meA = a.latestState().players.find((p) => p.id === a.id);
+      a.send({ t: 'attack', aimX: meA.x + 1, aimZ: meA.z, charge: 0 });
+      try {
+        await a.waitFor((m) => m.t === 'fx' && m.k === 'snap' && m.by === a.id, {
+          label: 'gauntlet snap',
+          since: sinceSnapA,
+          timeout: 1200,
+        });
+        break;
+      } catch (err) {
+        if (attempt === 7) throw err;
+        // died before the snap went out: wait for the respawn and try again
+        await sleep(400);
+      }
+    }
     const snapState = await a.waitState(
       (s) => {
         const pa = a.me(s);
@@ -896,7 +921,7 @@ async function main() {
         const me = slide.me(s);
         if (!me) continue;
         samples.push({ x: me.x, z: me.z });
-        assert.equal(pointBlocked(me.x, me.z, PLAYER_R - 0.03, OBS), false, `live player at ${me.x},${me.z} must never be inside a wall`);
+        assert.equal(pointBlocked(me.x, me.z, PLAYER_R - 0.03, PLAYER_OBS), false, `live player at ${me.x},${me.z} must never be inside a wall`);
       }
       slide.send({ t: 'input', mx: 0, my: 0, ax: 1, az: 0 });
       const end = samples[samples.length - 1];

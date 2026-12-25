@@ -56,3 +56,12 @@ The script:
 | **Total** | **~18.4 MB** | **~2.1 MB** | |
 
 Runtime loading: `src/game/assets.ts` loads the seven files lazily while the entry screen is open, with a progress bar. Any failed file logs a warning and the game falls back to the procedural fighter / weapon for that part.
+
+## Fonts
+
+| Font | Files | Author | Licence | Source |
+| --- | --- | --- | --- | --- |
+| Barlow (500, 600, 700) | `public/fonts/barlow-{500,600,700}.woff2` | Jeremy Tribby | SIL Open Font License 1.1 | https://github.com/google/fonts/tree/main/ofl/barlow |
+| Barlow Condensed (600, 700, 800) | `public/fonts/barlow-condensed-{600,700,800}.woff2` | Jeremy Tribby | SIL Open Font License 1.1 | https://github.com/google/fonts/tree/main/ofl/barlowcondensed |
+
+The licence text ships next to the files as `public/fonts/OFL.txt`. The fonts are self-hosted (about 133 KB in total) and load before the join screen text paints.

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import balance from '../../shared/balance.json';
 import { pointBlocked } from '../../shared/world.mjs';
-import { makeGlowSprite } from './fx';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { glowTexture, makeGlowSprite } from './fx';
 import {
   bannerTexture,
   ironTexture,
@@ -287,7 +288,52 @@ function makeAwningTexture(a: string, b: string): THREE.CanvasTexture {
 }
 
 export interface Yard {
-  update: (t: number, dt: number, px?: number, pz?: number) => void;
+  update: (t: number, dt: number, px?: number, pz?: number, viewPx?: number) => void;
+}
+
+/**
+ * Merge every static mesh that shares a material into one big mesh, so the yard
+ * costs a handful of draw calls instead of hundreds. Animated decor is skipped.
+ */
+function mergeStatic(scene: THREE.Scene, isDynamic: (o: THREE.Object3D) => boolean): void {
+  scene.updateMatrixWorld(true);
+  const groups = new Map<string, THREE.Mesh[]>();
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if ((obj as THREE.InstancedMesh).isInstancedMesh || (obj as THREE.SkinnedMesh).isSkinnedMesh) return;
+    if (Array.isArray(mesh.material)) return;
+    const mat = mesh.material as THREE.Material;
+    if ((mat as THREE.ShaderMaterial).isShaderMaterial) return;
+    if (isDynamic(obj)) return;
+    const g = mesh.geometry as THREE.BufferGeometry;
+    if (!g || !g.attributes.position || !g.attributes.normal) return;
+    const key = `${mat.uuid}|${mesh.renderOrder}|${g.index ? 'i' : 'n'}|${g.attributes.uv ? 'u' : 'x'}`;
+    const list = groups.get(key);
+    if (list) list.push(mesh);
+    else groups.set(key, [mesh]);
+  });
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const geos: THREE.BufferGeometry[] = [];
+    for (const m of list) {
+      const src = m.geometry as THREE.BufferGeometry;
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      g.applyMatrix4(m.matrixWorld);
+      geos.push(g);
+    }
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) continue;
+    const out = new THREE.Mesh(merged, list[0].material as THREE.Material);
+    out.renderOrder = list[0].renderOrder;
+    out.name = 'merged-static';
+    scene.add(out);
+    for (const m of list) {
+      m.parent?.remove(m);
+      (m.geometry as THREE.BufferGeometry).dispose();
+    }
+  }
 }
 
 /**
@@ -312,9 +358,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   const rimLight = new THREE.DirectionalLight('#6fb0ff', 1.15);
   rimLight.position.set(30, 16, -34);
   scene.add(rimLight);
-  const warmFill = new THREE.DirectionalLight('#ffb37a', 0.7);
-  warmFill.position.set(24, 10, 30);
-  scene.add(warmFill);
 
   // ---------------- Sky dome: deep navy top, teal mid, warm gold horizon
   const sky = new THREE.Mesh(
@@ -411,14 +454,24 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     depthWrite: false,
     toneMapped: false,
   });
+  // Shared cheap materials so all flames, lanterns and cords merge into a few meshes.
+  const flameGeo = new THREE.ConeGeometry(0.28, 0.78, 6);
+  const flameMat = new THREE.MeshBasicMaterial({ color: '#ffa03f', toneMapped: false });
+  const towerFlameGeo = new THREE.ConeGeometry(0.5, 1.4, 6);
+  const towerFlameMat = new THREE.MeshBasicMaterial({ color: '#ffb14d', toneMapped: false });
+  const cordGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.9, 4);
+  const ropeGeo = new THREE.CylinderGeometry(0.035, 0.035, 10.6, 4);
+  const cordMat = new THREE.MeshBasicMaterial({ color: '#2a1c12' });
+  const lanternMats: Record<string, THREE.MeshBasicMaterial> = {};
+  const lanternMat = (c: string): THREE.MeshBasicMaterial => {
+    if (!lanternMats[c]) lanternMats[c] = new THREE.MeshBasicMaterial({ color: c, toneMapped: false });
+    return lanternMats[c];
+  };
 
-  const glows: { sprite: THREE.Sprite; base: number; phase: number; speed: number }[] = [];
-  const addGlow = (color: string, size: number, opacity: number, x: number, y: number, z: number): THREE.Sprite => {
-    const sprite = makeGlowSprite(color, size, opacity);
-    sprite.position.set(x, y, z);
-    scene.add(sprite);
-    glows.push({ sprite, base: size, phase: Math.random() * 10, speed: 1.6 + Math.random() * 1.6 });
-    return sprite;
+  // Additive glows are drawn as one Points cloud (one draw call) instead of dozens of sprites.
+  const glows: { x: number; y: number; z: number; color: THREE.Color; base: number; opacity: number; phase: number; speed: number }[] = [];
+  const addGlow = (color: string, size: number, opacity: number, x: number, y: number, z: number): void => {
+    glows.push({ x, y, z, color: new THREE.Color(color), base: size, opacity, phase: Math.random() * 10, speed: 1.6 + Math.random() * 1.6 });
   };
 
   const addBox = (
@@ -482,10 +535,7 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
       addBox(5.6, 0.2, 5.6, sx * (EDGE + 0.5), 8.6, sz * (EDGE + 0.5), goldMetal);
       addBox(2.6, 2.2, 2.6, sx * (EDGE + 0.5), 12.6, sz * (EDGE + 0.5), stoneDark);
       addGlow('#ffb347', 4.5, 0.5, sx * (EDGE + 0.5), 14.1, sz * (EDGE + 0.5));
-      const flame = new THREE.Mesh(
-        new THREE.ConeGeometry(0.5, 1.4, 6),
-        new THREE.MeshBasicMaterial({ color: '#ffb14d', toneMapped: false }),
-      );
+      const flame = new THREE.Mesh(towerFlameGeo, towerFlameMat);
       flame.position.set(sx * (EDGE + 0.5), 14.5, sz * (EDGE + 0.5));
       scene.add(flame);
     }
@@ -524,10 +574,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   }
 
   // ---------------- Obstacles from the shared collision list
-  let forgeLight: THREE.PointLight | null = null;
-  let spireLight: THREE.PointLight | null = null;
-  let portalLight: THREE.PointLight | null = null;
-
   for (const o of OBS) {
     switch (o.kind) {
       case 'pillar': {
@@ -551,10 +597,7 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.27, 0.32, 8), darkMetal);
         bowl.position.set(o.x, o.h + 0.2, o.z);
         scene.add(bowl);
-        const flame = new THREE.Mesh(
-          new THREE.ConeGeometry(0.28, 0.78, 6),
-          new THREE.MeshBasicMaterial({ color: '#ffa03f', toneMapped: false }),
-        );
+        const flame = new THREE.Mesh(flameGeo, flameMat);
         flame.position.set(o.x, o.h + 0.76, o.z);
         scene.add(flame);
         addGlow('#ff9440', 2.8, 0.58, o.x, o.h + 0.75, o.z);
@@ -648,9 +691,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         crown.position.set(o.x, 13.4, o.z);
         scene.add(crown);
         addGlow('#70d6ff', 8.5, 0.6, o.x, 13.4, o.z);
-        spireLight = new THREE.PointLight('#70d6ff', 60, 40, 2);
-        spireLight.position.set(o.x, 12, o.z + 2);
-        scene.add(spireLight);
         // gold rune ring on the pad floor
         const rune = new THREE.Mesh(
           new THREE.PlaneGeometry(11, 11),
@@ -702,9 +742,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
           }
         }
         addGlow('#ff9a3c', 6.8, 0.55, o.x, 3.0, o.z);
-        forgeLight = new THREE.PointLight('#ff8a3d', 70, 36, 2);
-        forgeLight.position.set(o.x, 4.2, o.z);
-        scene.add(forgeLight);
         break;
       }
       default:
@@ -852,8 +889,9 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     scene.add(pitRing);
     spinners.push({ mesh: pitRing, speed: -0.035 });
     for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      const sprite = addGlow('#9a6cff', 9, 0.1, cx + Math.cos(a) * 5.5, 0.9, cz + Math.sin(a) * 5.5);
+      const sprite = makeGlowSprite('#9a6cff', 9, 0.1);
+      sprite.position.set(cx, 0.9, cz);
+      scene.add(sprite);
       mist.push({ sprite, x: cx, z: cz, phase: i * 0.8, radius: 5.5 + (i % 2) * 2.2 });
     }
   }
@@ -883,9 +921,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     spinners.push({ mesh: archInner, speed: 0.35 });
     addGlow('#ff8a3a', 9, 0.45, ax, 3.9, az);
     addShadow(ax, az, 8, 4);
-    portalLight = new THREE.PointLight('#ff8a3d', 55, 34, 2);
-    portalLight.position.set(ax, 4.2, az + 1.5);
-    scene.add(portalLight);
     for (const side of [-1, 1]) {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.34, 7.2, 8), stoneDark);
       post.position.set(ax + side * 4.9, 3.6, az);
@@ -895,6 +930,8 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     }
     // lantern strings across the lane, three rows behind the arch
     const lanternColors = ['#ffb347', '#ff8a3a', '#ffd27a'];
+    const lanternGeo = new THREE.CylinderGeometry(0.2, 0.26, 0.46, 8);
+    const lanternCapGeo = new THREE.ConeGeometry(0.28, 0.18, 8);
     for (let row = 0; row < 3; row++) {
       const z = 56.5 + row * 3.4;
       const yTop = 5.0;
@@ -903,31 +940,22 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
         const t = (i + 0.5) / n;
         const x = -5.2 + t * 10.4;
         const sag = Math.sin(t * Math.PI) * 0.75;
-        const cord = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.03, 0.03, 0.9, 4),
-          new THREE.MeshBasicMaterial({ color: '#2a1c12' }),
-        );
+        const cord = new THREE.Mesh(cordGeo, cordMat);
         cord.position.set(x, yTop - sag - 0.4, z);
         scene.add(cord);
         const lamp = new THREE.Group();
-        const body = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.2, 0.26, 0.46, 8),
-          new THREE.MeshBasicMaterial({ color: lanternColors[(row + i) % 3], toneMapped: false }),
-        );
+        const body = new THREE.Mesh(lanternGeo, lanternMat(lanternColors[(row + i) % 3]));
         body.position.y = -0.25;
         lamp.add(body);
-        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.18, 8), goldMetal);
+        const cap = new THREE.Mesh(lanternCapGeo, goldMetal);
         cap.position.y = 0.02;
         lamp.add(cap);
-        const glow = makeGlowSprite(lanternColors[(row + i) % 3], 1.8, 0.55);
-        glow.position.y = -0.2;
-        lamp.add(glow);
         lamp.position.set(x, yTop - sag - 0.85, z);
         scene.add(lamp);
         lanterns.push({ mesh: lamp, phase: row * 1.4 + i * 0.7, amp: 0.12 });
       }
       // rope
-      const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 10.6, 4), new THREE.MeshBasicMaterial({ color: '#2a1c12' }));
+      const rope = new THREE.Mesh(ropeGeo, cordMat);
       rope.rotation.z = Math.PI / 2;
       rope.position.set(0, yTop - 0.35, z);
       scene.add(rope);
@@ -1090,11 +1118,66 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
   motes.frustumCulled = false;
   scene.add(motes);
 
-  const update = (t: number, dt: number, px = 0, pz = 0): void => {
-    for (const gl of glows) {
+  // ---------------- Static glows: one additive Points cloud instead of one sprite each
+  const glowCount = glows.length;
+  const glowPos = new Float32Array(glowCount * 3);
+  const glowCol = new Float32Array(glowCount * 3);
+  const glowSize = new Float32Array(glowCount);
+  const glowAlpha = new Float32Array(glowCount);
+  for (let i = 0; i < glowCount; i++) {
+    const g = glows[i];
+    glowPos[i * 3] = g.x;
+    glowPos[i * 3 + 1] = g.y;
+    glowPos[i * 3 + 2] = g.z;
+    glowCol[i * 3] = g.color.r;
+    glowCol[i * 3 + 1] = g.color.g;
+    glowCol[i * 3 + 2] = g.color.b;
+    glowSize[i] = g.base;
+    glowAlpha[i] = g.opacity;
+  }
+  const glowGeo = new THREE.BufferGeometry();
+  glowGeo.setAttribute('position', new THREE.BufferAttribute(glowPos, 3));
+  glowGeo.setAttribute('color', new THREE.BufferAttribute(glowCol, 3));
+  glowGeo.setAttribute('size', new THREE.BufferAttribute(glowSize, 1));
+  glowGeo.setAttribute('alpha', new THREE.BufferAttribute(glowAlpha, 1));
+  const glowMat = new THREE.ShaderMaterial({
+    uniforms: { map: { value: glowTexture() }, uPx: { value: 600 } },
+    vertexShader:
+      'attribute float size; attribute float alpha; attribute vec3 color; varying vec3 vColor; varying float vAlpha; uniform float uPx; void main(){ vColor = color; vAlpha = alpha; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = size * uPx / max(0.2, -mv.z); gl_Position = projectionMatrix * mv; }',
+    fragmentShader:
+      'uniform sampler2D map; varying vec3 vColor; varying float vAlpha; void main(){ vec4 t = texture2D(map, gl_PointCoord); vec3 c = vColor * t.rgb * t.a * vAlpha; gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0); }',
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const glowPoints = new THREE.Points(glowGeo, glowMat);
+  glowPoints.frustumCulled = false;
+  glowPoints.renderOrder = 2;
+  glowPoints.name = 'yard-glows';
+  scene.add(glowPoints);
+
+  // ---------------- Merge static decor into a few meshes (big draw-call cut)
+  const dynamicSet = new Set<THREE.Object3D>();
+  const markDynamic = (o: THREE.Object3D | null): void => {
+    if (o) o.traverse((c) => dynamicSet.add(c));
+  };
+  for (const sw of swayers) markDynamic(sw.mesh);
+  for (const ln of lanterns) markDynamic(ln.mesh);
+  for (const bm of beams) markDynamic(bm.mesh);
+  for (const sp of spinners) markDynamic(sp.mesh);
+  markDynamic(floatingRock);
+  mergeStatic(scene, (o) => dynamicSet.has(o));
+
+  const update = (t: number, dt: number, px = 0, pz = 0, viewPx = 700): void => {
+    glowMat.uniforms.uPx.value = viewPx;
+    const gs = glowGeo.attributes.size as THREE.BufferAttribute;
+    for (let i = 0; i < glowCount; i++) {
+      const gl = glows[i];
       const f = 0.86 + 0.1 * Math.sin(t * gl.speed + gl.phase);
-      gl.sprite.scale.setScalar(gl.base * (0.9 + f * 0.16));
+      gs.setX(i, gl.base * (0.9 + f * 0.16));
     }
+    gs.needsUpdate = true;
     for (const s of swayers) {
       s.mesh.rotation.x = s.baseRot + Math.sin(t * 1.35 + s.phase) * s.amount + Math.sin(t * 2.7 + s.phase * 1.7) * s.amount * 0.35;
       s.mesh.rotation.z = Math.sin(t * 0.9 + s.phase * 1.3) * s.amount * 0.4;
@@ -1121,10 +1204,6 @@ export function buildYard(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isM
     // Keep the small ember and mote clouds centred on the player, wherever they walk in the big yard.
     embers.position.set(px, 0, pz);
     motes.position.set(px, 0, pz);
-    if (forgeLight) forgeLight.intensity = 70 * (0.88 + 0.09 * Math.sin(t * 6.8) + 0.03 * Math.sin(t * 17.1));
-    if (spireLight) spireLight.intensity = 60 * (0.85 + 0.12 * Math.sin(t * 2.2));
-    if (portalLight) portalLight.intensity = 55 * (0.85 + 0.12 * Math.sin(t * 3.1 + 1));
-
     const ep = emberGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < emberCount; i++) {
       const s = emberSeed[i];
