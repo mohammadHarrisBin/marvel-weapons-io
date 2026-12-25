@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "arena": { "xMin": -76.0, "xMax": 76.0, "zMin": -76.0, "zMax": 76.0 },
   "obstacles": [
     { "x": 0, "z": 0, "w": 2.6, "d": 2.6, "h": 4.4, "kind": "forge" },
@@ -118,7 +118,9 @@
     "aimJitter": 1.25,
     "reactionMs": 500,
     "attackGapMs": 480,
-    "blockHp": 55
+    "blockHp": 55,
+    "healBelow": 0.45,
+    "healCalm": 9
   },
   "weapons": {
     "rings": {
@@ -175,6 +177,14 @@
       "delayMs": 550,
       "radius": 3.0,
       "damage": 42
+    },
+    "staff": {
+      "cooldownMs": 15000,
+      "castMs": 3000,
+      "tickMs": 1000,
+      "healPerTick": 12,
+      "radius": 4.5,
+      "slow": 0.45
     }
   }
 }

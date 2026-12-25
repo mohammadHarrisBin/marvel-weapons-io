@@ -88,6 +88,18 @@ export function WeaponIcon({ id }: IconProps) {
           <circle cx="25.6" cy="25.4" r="1.1" fill="currentColor" opacity="0.7" />
         </svg>
       );
+    case 'staff':
+      return (
+        <svg {...common}>
+          <path d="M9 29L23 9" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+          <path d="M17.5 22.5c4-1.5 8.5-5 9-10.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+          <path d="M23 9c1.6-3.2 5.4-4.6 8.6-3" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+          <path d="M23 9c-3.2-1.4-4.8-4-4.4-7.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+          <path d="M25.4 10l3.8 3.8-3.8 3.8-3.8-3.8z" fill="#3fe0b0" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+          <circle cx="25.4" cy="13.4" r="6.4" stroke="currentColor" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.8" />
+          <path d="M7 9h4M9 7v4M27.5 23.5h3.4M29.2 21.8v3.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" opacity="0.9" />
+        </svg>
+      );
   }
 }
 
@@ -242,6 +254,26 @@ const ART: Record<WeaponId, { glow: string; art: React.ReactElement }> = {
         })}
         <path d="M92 14l-3 6 5 2-4 7" fill="none" stroke="#ffb347" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M20 46l4-5 2 5 5 1-5 3" fill="none" stroke="#ff9a3c" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      </g>
+    ),
+  },
+  staff: {
+    glow: '#4de3a8',
+    art: (
+      <g>
+        <ellipse cx="60" cy="52" rx="34" ry="7" fill="none" stroke="#4de3a8" strokeWidth="2" opacity="0.65" />
+        <ellipse cx="60" cy="52" rx="22" ry="4.4" fill="none" stroke="#8fffe0" strokeWidth="1.4" strokeDasharray="6 4" opacity="0.8" />
+        <path d="M46 58L68 6" stroke="url(#wa-staff-gold)" strokeWidth="4.6" strokeLinecap="round" />
+        <path d="M50 50l14-32" stroke="#2a1c12" strokeWidth="2.2" strokeLinecap="round" opacity="0.7" />
+        <path d="M63 15c5-10 16-12 23-6" fill="none" stroke="url(#wa-staff-gold)" strokeWidth="3.4" strokeLinecap="round" />
+        <path d="M68 6c-4-8-1-13 4-15" fill="none" stroke="url(#wa-staff-gold)" strokeWidth="3" strokeLinecap="round" />
+        <path d="M68 6c7-3 12-1 15 4" fill="none" stroke="url(#wa-staff-gold)" strokeWidth="3" strokeLinecap="round" />
+        <circle cx="69" cy="9" r="12" fill="#4de3a8" opacity="0.22" />
+        <path d="M69 1l5.4 8-5.4 8-5.4-8z" fill="#7dffd8" stroke="#eafff7" strokeWidth="1.2" />
+        <path d="M72 3l3 5-3 5" fill="#2fe0a8" opacity="0.8" />
+        <path d="M50 28l2.4-3 2.4 3-2.4 2.2z" fill="#ffe6a6" />
+        <path d="M30 18h4M32 16v4M88 30h4M90 28v4M78 46h3.4M79.7 44.3v3.4" stroke="#b6ffe8" strokeWidth="2" strokeLinecap="round" />
+        <path d="M34 40l4-5 2 5 5 1-5 3" fill="none" stroke="#4de3a8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" opacity="0.85" />
       </g>
     ),
   },

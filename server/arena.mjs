@@ -266,6 +266,7 @@ export class Arena {
       lastHurtAt: 0,
       joinedAt: now,
       warmupUntil: isBot ? 0 : now + 20000,
+      channel: null,
       bot: null,
     };
     if (isBot) {
@@ -401,6 +402,8 @@ export class Arena {
         return 9.0;
       case 'repulsor':
         return 10.5;
+      case 'staff':
+        return 8;
       default:
         return 8;
     }
@@ -420,16 +423,26 @@ export class Arena {
         return 13;
       case 'repulsor':
         return 15;
+      case 'staff':
+        return 0;
       default:
         return 12;
     }
   }
 
+  /** A hurt bot that is out of a fight pulls out the staff and heals, like a human would. */
+  botWantsHeal(p, dist) {
+    if (p.hp > balance.maxHp * B.healBelow) return false;
+    if ((p.cooldowns.staff || 0) > 500) return false;
+    return dist > B.healCalm;
+  }
+
   botChooseWeapon(p, target, dist) {
     const ready = (id) => (p.cooldowns[id] || 0) < 500;
+    if (this.botWantsHeal(p, dist) && p.weapon !== 'staff') return 'staff';
     if (target && target.hp <= 70 && dist < 4.8 && ready('gauntlet')) return 'gauntlet';
     if (p.hp <= B.blockHp && dist < 9 && ready('shield')) return 'shield';
-    const pool = WEAPON_IDS.filter((id) => id !== p.weapon && id !== 'gauntlet' && ready(id));
+    const pool = WEAPON_IDS.filter((id) => id !== p.weapon && id !== 'gauntlet' && id !== 'staff' && ready(id));
     if (!pool.length) return null;
     return pool[Math.floor(Math.random() * pool.length)];
   }
@@ -456,7 +469,7 @@ export class Arena {
       }
     }
 
-    const speed = balance.moveSpeed * B.moveFactor;
+    const speed = balance.moveSpeed * B.moveFactor * (p.channel ? W.staff.slow : 1);
     let mx = 0;
     let mz = 0;
     let dist = Infinity;
@@ -516,6 +529,14 @@ export class Arena {
       }
     }
 
+    // While the staff channels, step away from the nearest rival instead of fighting.
+    if (p.channel && target) {
+      const dx = p.x - target.x;
+      const dz = p.z - target.z;
+      const d = Math.hypot(dx, dz) || 1e-3;
+      mx = dx / d;
+      mz = dz / d;
+    }
     const ml = Math.hypot(mx, mz);
     if (ml > 1e-3) {
       mx /= ml;
@@ -532,6 +553,11 @@ export class Arena {
     p.moveZ = mz;
     p.lastInputAt = now;
 
+    // Pull out the staff at once when hurt and out of a fight (above movement already applied).
+    if (p.weapon !== 'staff' && now >= p.swapUntil && this.botWantsHeal(p, dist)) {
+      this.onSwitch(p, { weapon: 'staff' });
+    }
+
     // Weapon choice with the same swap delay a human has.
     if (now >= b.switchAt && now >= p.swapUntil) {
       b.switchAt = now + rand(5000, 10000);
@@ -547,6 +573,14 @@ export class Arena {
       p.blocking = false;
     }
 
+    if (p.weapon === 'staff') {
+      // Channel the heal while the yard is calm around the bot.
+      if (!p.channel && now >= p.swapUntil && (p.cooldowns.staff || 0) <= 0.5 && dist > 5.5) {
+        p.blocking = false;
+        this.onAttack(p, {});
+      }
+      return;
+    }
     if (!target || p.blocking) return;
     if (now < b.reactionUntil || now < b.nextAttackAt || now < p.swapUntil) return;
     if ((p.cooldowns[p.weapon] || 0) > 0.5) return;
@@ -623,6 +657,7 @@ export class Arena {
     if (!WEAPON_IDS.includes(weapon) || p.weapon === weapon) return;
     const now = this.now();
     if (now < p.swapUntil) return; // one swap at a time
+    if (p.channel) this.endChannel(p);
     p.weapon = weapon;
     p.blocking = false;
     p.swapUntil = now + balance.swapMs;
@@ -732,6 +767,24 @@ export class Arena {
     p.cooldowns[weapon] = Math.round(cdMs * (p.isBot ? B.cooldownFactor : 1));
     p.blocking = false;
     p.spawnProtectUntil = 0; // attacking gives up spawn protection
+
+    if (weapon === 'staff') {
+      if (p.channel) this.endChannel(p);
+      p.channel = { startedAt: now, until: now + w.castMs, nextTickAt: now + w.tickMs };
+      this.broadcast(room, {
+        t: 'fx',
+        k: 'heal',
+        by: p.id,
+        x: round2(p.x),
+        z: round2(p.z),
+        radius: w.radius,
+        castMs: w.castMs,
+        tickMs: w.tickMs,
+        amount: w.healPerTick,
+        hits: [],
+      });
+      return;
+    }
 
     const fx = this.resolveAttack(room, p, weapon, w, aimX, aimZ, charge, heavy, now);
     if (fx) this.broadcast(room, fx);
@@ -894,6 +947,53 @@ export class Arena {
     return null;
   }
 
+  /** Stop a staff channel early (weapon swap or death) and tell the clients to fade the aura. */
+  endChannel(p) {
+    if (!p.channel) return;
+    p.channel = null;
+    this.broadcast(p.room, { t: 'fx', k: 'healEnd', by: p.id, x: round2(p.x), z: round2(p.z), hits: [] });
+  }
+
+  /**
+   * Staff channel: every tick heals the caster and every other living human within the radius.
+   * Bots only heal themselves, because every bot is a rival in a free-for-all.
+   */
+  tickHeal(room, p, now) {
+    const ch = p.channel;
+    if (!ch) return;
+    if (!p.alive || p.weapon !== 'staff') {
+      this.endChannel(p);
+      return;
+    }
+    const w = W.staff;
+    while (p.channel && now >= ch.nextTickAt && now < ch.until + w.tickMs) {
+      ch.nextTickAt += w.tickMs;
+      const healed = [];
+      for (const v of room.players.values()) {
+        if (!v.alive) continue;
+        if (v !== p && (v.isBot || p.isBot)) continue;
+        if (dist2(v.x, v.z, p.x, p.z) > w.radius) continue;
+        const before = v.hp;
+        v.hp = Math.min(balance.maxHp, v.hp + w.healPerTick);
+        const gain = v.hp - before;
+        if (gain > 0) healed.push({ id: v.id, amount: gain, hp: v.hp, x: round2(v.x), z: round2(v.z) });
+      }
+      this.broadcast(room, {
+        t: 'fx',
+        k: 'healTick',
+        by: p.id,
+        x: round2(p.x),
+        z: round2(p.z),
+        radius: w.radius,
+        amount: w.healPerTick,
+        heal: healed,
+        hits: [],
+      });
+      if (now >= ch.until) break;
+    }
+    if (now >= ch.until) this.endChannel(p);
+  }
+
   damage(room, attacker, victim, amount, weaponId) {
     if (!victim.alive) return null;
     const now = this.now();
@@ -937,6 +1037,7 @@ export class Arena {
     victim.moveZ = 0;
     victim.respawnAt = now + balance.respawnMs;
     victim.spawnProtectUntil = 0;
+    if (victim.channel) this.endChannel(victim);
     attacker.kills++;
     attacker.score += balance.killBonus;
     this.broadcast(room, {
@@ -984,6 +1085,7 @@ export class Arena {
     p.blocking = false;
     p.respawnAt = 0;
     p.swapUntil = 0;
+    p.channel = null;
     p.moveX = 0;
     p.moveZ = 0;
     p.spawnProtectUntil = now + balance.spawnProtectMs;
@@ -1061,12 +1163,14 @@ export class Arena {
           if (p.cooldowns[w] > 0) p.cooldowns[w] = Math.max(0, p.cooldowns[w] - dtMs);
         }
         if (p.alive) {
+          if (p.channel) this.tickHeal(room, p, now);
           if (p.isBot) {
             this.botTick(room, p, dt, now);
           } else {
             const moving = now - p.lastInputAt < 1600;
             if (moving && (p.moveX !== 0 || p.moveZ !== 0)) {
-              const slow = p.blocking && p.weapon === 'shield' ? W.shield.blockSlow : 1;
+              let slow = p.blocking && p.weapon === 'shield' ? W.shield.blockSlow : 1;
+              if (p.channel) slow = Math.min(slow, W.staff.slow);
               const speed = balance.moveSpeed * slow;
               const pos = { x: p.x + p.moveX * speed * dt, z: p.z + p.moveZ * speed * dt };
               slide(pos, PLAYER_R);

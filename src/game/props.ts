@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { makeGlowSprite } from './fx';
 import { ironTexture, metalTexture, runeRingTexture, shadowTexture, stoneTexture, woodTexture } from './textures';
-import { HeroRig, cloneProp, type LoadedHero } from './assets';
+import { HeroRig, cloneProp, type PickedHero, type LoadedHair, type HairKey } from './assets';
 
 function std(color: THREE.ColorRepresentation, roughness = 0.6, metalness = 0.2, extra: Partial<THREE.MeshStandardMaterialParameters> = {}): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
@@ -354,8 +354,13 @@ export function createPlayerModel(palette: PlayerPalette = PLAYER_PALETTES[0]): 
  * hand and forearm bones of the rig; all body fields are dummies because the
  * AnimationMixer drives the pose instead of the procedural limb code.
  */
-export function createHeroPlayer(palette: PlayerPalette, hero: LoadedHero): { model: PlayerModel; rig: HeroRig } {
-  const rig = new HeroRig(hero, palette);
+export function createHeroPlayer(
+  palette: PlayerPalette,
+  hero: PickedHero,
+  hairs: Partial<Record<HairKey, LoadedHair>> = {},
+  envMap: THREE.Texture | null = null,
+): { model: PlayerModel; rig: HeroRig } {
+  const rig = new HeroRig(hero, palette, hairs, envMap);
   const root = new THREE.Group();
   root.add(rig.group);
 
@@ -370,7 +375,7 @@ export function createHeroPlayer(palette: PlayerPalette, hero: LoadedHero): { mo
   const chestCore = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 18), chestMat);
   chestCore.visible = false;
   const chestGlow = makeGlowSprite('#ffb347', 0.75, 0.0);
-  chestGlow.position.set(0, 1.28, 0.3);
+  chestGlow.position.set(0, 1.5, 0.2);
   root.add(chestGlow);
 
   const palmGlowR = makeGlowSprite(palette.accent, 0.5, 0.0);
@@ -973,6 +978,102 @@ export function createSlingRing(): SlingRingModel {
   glow.position.z = 0.05;
   group.add(glow);
   return { group, ringMat, glow, sparks };
+}
+
+
+export interface StaffModel {
+  group: THREE.Group;
+  gemMat: THREE.MeshStandardMaterial;
+  glow: THREE.Sprite;
+  ring: THREE.Mesh;
+}
+
+/**
+ * Healing staff: dark ash-wood shaft with leather grip, a curved gold claw cradle
+ * around a teal gem, a hanging charm and a soft teal glow. About 1.5 m tall;
+ * mounted upright in the right hand.
+ */
+export function createStaff(): StaffModel {
+  const group = new THREE.Group();
+  const wood = std('#3b2a1c', 0.72, 0.08, { map: woodTexture() });
+  const gold = std('#d9a84a', 0.26, 0.92, { map: metalTexture('#e2b45a') });
+  const leather = std('#22160f', 0.8, 0.1);
+  const dark = std('#2a2118', 0.6, 0.3);
+  // Shaft runs up the Y axis from the grip (y = 0) to the head (y = 1.18).
+  const shaft = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.034, 1.2, 10), wood));
+  shaft.position.y = 0.42;
+  group.add(shaft);
+  // Leather grip wrap with three gold bands.
+  const grip = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.24, 10), leather));
+  grip.position.y = 0.1;
+  group.add(grip);
+  for (const y of [-0.02, 0.1, 0.22]) {
+    const band = cast(new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.009, 6, 14), gold));
+    band.rotation.x = Math.PI / 2;
+    band.position.y = y;
+    group.add(band);
+  }
+  // Butt cap.
+  const cap = cast(new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.1, 8), gold));
+  cap.rotation.x = Math.PI;
+  cap.position.y = -0.14;
+  group.add(cap);
+  // Head: flared collar, four curved claw prongs and a faceted teal gem.
+  const collar = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.035, 0.08, 10), gold));
+  collar.position.y = 1.04;
+  group.add(collar);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const prong = cast(new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.016, 6, 10, Math.PI * 0.95), gold));
+    prong.position.set(Math.cos(a) * 0.02, 1.16, Math.sin(a) * 0.02);
+    prong.rotation.y = -a + Math.PI / 2;
+    prong.rotation.z = -0.35;
+    group.add(prong);
+  }
+  const gemMat = new THREE.MeshStandardMaterial({
+    color: '#59f0c0',
+    emissive: '#2fe0a8',
+    emissiveIntensity: 2.4,
+    roughness: 0.12,
+    metalness: 0.25,
+    flatShading: true,
+  });
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), gemMat);
+  gem.position.y = 1.19;
+  gem.scale.set(0.85, 1.25, 0.85);
+  group.add(gem);
+  // Hanging charm: a small gold ring with a teal bead.
+  const charmRing = cast(new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.008, 6, 12), gold));
+  charmRing.position.set(0.078, 0.96, 0);
+  group.add(charmRing);
+  const bead = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 6), gemMat);
+  bead.position.set(0.078, 0.9, 0);
+  group.add(bead);
+  // Faint ring at the base of the head.
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: '#7dffd8',
+    transparent: true,
+    opacity: 0.7,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.01, 6, 24), ringMat);
+  ring.position.y = 1.19;
+  ring.rotation.x = Math.PI / 2;
+  group.add(ring);
+  const glow = makeGlowSprite('#4de3a8', 1.1, 0.7);
+  glow.position.y = 1.19;
+  group.add(glow);
+  // A few dark metal studs along the top of the shaft for detail.
+  for (const y of [0.62, 0.8]) {
+    const stud = cast(new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.008, 6, 12), dark));
+    stud.rotation.x = Math.PI / 2;
+    stud.position.y = y;
+    group.add(stud);
+  }
+  return { group, gemMat, glow, ring };
 }
 
 /** Small amber crystal shard cluster used for zone decoration. */

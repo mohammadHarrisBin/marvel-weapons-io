@@ -1,9 +1,9 @@
 import balance from '../../shared/balance.json';
 
-export type WeaponId = 'rings' | 'mjolnir' | 'shield' | 'repulsor' | 'gauntlet' | 'sling';
+export type WeaponId = 'rings' | 'mjolnir' | 'shield' | 'repulsor' | 'gauntlet' | 'sling' | 'staff';
 
-export type FlashKind = 'snap' | 'thunder' | 'beam' | 'hurt' | 'death';
-export type PopupKind = 'score' | 'kill' | 'combo' | 'info' | 'damage' | 'taken' | 'streak';
+export type FlashKind = 'snap' | 'thunder' | 'beam' | 'hurt' | 'death' | 'heal';
+export type PopupKind = 'score' | 'kill' | 'combo' | 'info' | 'damage' | 'taken' | 'streak' | 'heal';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -98,6 +98,19 @@ export const WEAPONS: WeaponDef[] = [
     cooldownMs: balance.weapons.sling.cooldownMs,
     accent: '#ff8a3a',
   },
+  {
+    id: 'staff',
+    name: 'Healing Staff',
+    short: 'Heal',
+    origin: 'Asgard',
+    role: 'Heal over time',
+    hint: 'Heal +12 HP/s for 3 s. You slow down.',
+    touchHint: 'Tap: heal · +12 HP/s, 3 s',
+    desc: 'Heals you and nearby allies. You slow down.',
+    actionLabel: 'HEAL',
+    cooldownMs: balance.weapons.staff.cooldownMs,
+    accent: '#4de3a8',
+  },
 ];
 
 export const WEAPON_BY_ID: Record<WeaponId, WeaponDef> = WEAPONS.reduce(
@@ -169,6 +182,8 @@ export interface ArenaHud {
   charging: boolean;
   blocking: boolean;
   protected: boolean;
+  /** Milliseconds left in your own staff heal channel (0 when not healing). */
+  healingMs: number;
   ping: number;
   playerCount: number;
   botCount: number;
@@ -198,7 +213,7 @@ export interface ArenaCallbacks {
 }
 
 export function emptyCooldowns(): Record<WeaponId, number> {
-  return { rings: 0, mjolnir: 0, shield: 0, repulsor: 0, gauntlet: 0, sling: 0 };
+  return { rings: 0, mjolnir: 0, shield: 0, repulsor: 0, gauntlet: 0, sling: 0, staff: 0 };
 }
 
 export function makeInitialHud(name: string, room: string, weapon: WeaponId): ArenaHud {
@@ -225,6 +240,7 @@ export function makeInitialHud(name: string, room: string, weapon: WeaponId): Ar
     charging: false,
     blocking: false,
     protected: false,
+    healingMs: 0,
     ping: 0,
     playerCount: 1,
     botCount: 0,

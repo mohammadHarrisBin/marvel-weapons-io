@@ -6,6 +6,8 @@ import { startServer } from '../server/index.mjs';
 import balance from '../shared/balance.json' with { type: 'json' };
 import { playerObstacles, resolveCircle, isFree, pointBlocked } from '../shared/world.mjs';
 import { Predictor } from '../shared/netcode.mjs';
+import { Arena } from '../server/arena.mjs';
+import { readFileSync } from 'node:fs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WEAPON_IDS = Object.keys(balance.weapons);
@@ -293,8 +295,26 @@ function layoutChecks() {
   // Arena is big and the middle is open for fights.
   const side = ARENA.xMax - ARENA.xMin;
   assert.ok(side >= 150, `arena should be at least 150 units wide, got ${side}`);
-  assert.equal(balance.version, 7);
+  assert.equal(balance.version, 8);
   assert.ok(PLAYER_R <= 0.45, `player collision radius should be small, got ${PLAYER_R}`);
+
+  // Round 8: the healing staff is the 7th weapon, with a two-row phone dock for 7 slots.
+  assert.equal(WEAPON_IDS.length, 7);
+  assert.ok(WEAPON_IDS.includes('staff'), 'balance list includes the healing staff');
+  const staff = balance.weapons.staff;
+  assert.equal(staff.cooldownMs, 15000);
+  assert.equal(staff.castMs, 3000);
+  assert.equal(staff.tickMs, 1000);
+  assert.equal(staff.healPerTick, 12);
+  assert.equal(staff.radius, 4.5);
+  assert.ok(staff.slow > 0 && staff.slow < 1, 'healer is slowed while casting');
+  assert.equal(balance.bots.healBelow, 0.45);
+  const dockCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(dockCss, /\.touch \.dock \{[^}]*display: grid;[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/, 'touch dock wraps the 7 slots into two rows of 4');
+  const landCss = dockCss.slice(dockCss.indexOf('@media (max-height: 560px) and (orientation: landscape)'));
+  assert.match(landCss, /\.touch \.dock \{[^}]*display: flex;[^}]*justify-content: center;/, 'landscape dock overrides the grid back to a single flex row');
+  assert.match(landCss, /\.touch \.dock-btn \{[^}]*width: 54px;/, 'landscape dock buttons stay 54px wide so all 7 fit one row');
+  pass('healing staff is slot 7 in the balance list and the phone dock lays out 7 buttons (2 rows portrait, 1 row landscape)');
   for (let ring = 4; ring <= 8; ring += 1) {
     for (let i = 0; i < 24; i++) {
       const a = (i / 24) * Math.PI * 2;
@@ -520,6 +540,171 @@ async function latencyCheck(url) {
     `150 ms latency + ${Math.round(LOSS * 100)}% input loss: ${frames} frames, ${dropped}/${sent} inputs dropped, ${predictor.corrections} eased corrections, 0 snaps, worst extra step ${maxExcess.toFixed(3)} units, final gap ${finalError.toFixed(2)}`,
   );
   ws.close();
+}
+
+// --------------------------------------------------------------- Healer checks (in-process Arena with a mock clock)
+function fakeConn(out) {
+  const ws = {
+    readyState: 1,
+    isAlive: true,
+    send: (s) => out.push(JSON.parse(s)),
+    on() {},
+  };
+  return { ws, player: null };
+}
+
+function healChecks() {
+  console.log('\nArmory Yard healer test (mock clock, no sockets: heal amount, cooldown, radius, slow, bots)');
+  const clock = { t: 5_000_000 };
+  const step = (arena, ms) => {
+    const end = clock.t + ms;
+    while (clock.t < end) {
+      clock.t = Math.min(end, clock.t + 33);
+      arena.tick(clock.t);
+    }
+  };
+  const B = balance;
+  const W = balance.weapons;
+
+  // --- Humans: Healer (staff), Pal (close ally) and Far (outside the ring).
+  const arena = new Arena({ now: () => clock.t, bots: false, spawns: [[0, 9], [3, 9], [-3, 9]], pickupSpots: [] });
+  const mk = (name, weapon) => {
+    const o = [];
+    const c = fakeConn(o);
+    arena.onMessage(c, { t: 'join', name, weapon, room: 'heal-yard' });
+    return { c, o };
+  };
+  const H = mk('Healer', 'rings');
+  const P = mk('Pal', 'shield');
+  const F = mk('Far', 'rings');
+  const healer = H.c.player;
+  const pal = P.c.player;
+  const far = F.c.player;
+  const out = H.o; // fx from the healer's own socket (one copy of each broadcast)
+  assert.ok(healer && pal && far, 'three players joined the yard');
+  // Put everyone on known open ground around the test spawn: Pal 3 units away, Far 6 units away.
+  healer.x = 0; healer.z = 9;
+  pal.x = 3; pal.z = 9;
+  far.x = 0; far.z = 30; // well outside the 4.5 unit ring, even after the caster walks
+  healer.hp = 60; pal.hp = 50; far.hp = 50;
+
+  // Swap to the staff, wait out the swap pause.
+  arena.onMessage(H.c, { t: 'switch', weapon: 'staff' });
+  step(arena, 700);
+  assert.equal(healer.weapon, 'staff');
+  assert.equal(healer.cooldowns.staff, 0);
+
+  const mark = out.length;
+  arena.onMessage(H.c, { t: 'attack', aimX: 0, aimZ: 0 });
+  const cast = out.slice(mark).find((m) => m.t === 'fx' && m.k === 'heal' && m.by === healer.id);
+  assert.ok(cast, 'staff cast broadcasts a heal fx');
+  assert.equal(cast.radius, W.staff.radius);
+  assert.equal(cast.castMs, 3000);
+  assert.equal(cast.tickMs, 1000);
+  assert.equal(cast.amount, 12);
+  assert.ok(healer.cooldowns.staff >= 14500 && healer.cooldowns.staff <= 15000, `cooldown starts near 15 s, got ${healer.cooldowns.staff}`);
+  assert.ok(healer.channel, 'the caster is channelling');
+
+  const s = B.moveSpeed * W.staff.slow;
+  assert.ok(Math.abs(s - 2.52) < 0.05);
+
+  // Caster is slowed while casting: 1 s of held movement covers about 45% of normal speed.
+  const z0 = healer.z;
+  for (let i = 0; i < 30; i += 1) {
+    arena.onMessage(H.c, { t: 'input', mx: 0, my: 1 });
+    step(arena, 33);
+  }
+  const slowMove = healer.z - z0;
+  assert.ok(Math.abs(slowMove - s) < 0.35, `while casting, 1 s of walking covers ${slowMove.toFixed(2)} units (expected ~${s.toFixed(2)})`);
+
+  // Stop walking, then let the remaining ticks land: caster and close ally heal 12 each per tick; the far player stays untouched.
+  arena.onMessage(H.c, { t: 'input', mx: 0, my: 0 });
+  step(arena, 2100);
+  const ticks = out.filter((m) => m.t === 'fx' && m.k === 'healTick' && m.by === healer.id);
+  assert.equal(ticks.length, 3, `three heal ticks in 3 s, got ${ticks.length}`);
+  for (const tick of ticks) {
+    const ids = tick.heal.map((h) => h.id);
+    assert.ok(ids.includes(healer.id), 'caster heals self');
+    assert.ok(ids.includes(pal.id), 'ally within 4.5 units is healed');
+    assert.ok(!ids.includes(far.id), 'player outside the 4.5 unit ring is not healed');
+    for (const h of tick.heal) assert.equal(h.amount, 12);
+  }
+  assert.equal(pal.hp, 50 + 36, 'ally gained 3 x 12 HP from the heal-over-time (not out-healing sustained damage)');
+  assert.equal(healer.hp, 60 + 36);
+  assert.equal(far.hp, 50);
+  const endFx = out.find((m) => m.t === 'fx' && m.k === 'healEnd' && m.by === healer.id);
+  assert.ok(endFx, 'channel ends with a healEnd fx');
+  assert.equal(healer.channel, null);
+  assert.ok(healer.cooldowns.staff > 10500 && healer.cooldowns.staff < 13000, `remaining cooldown after a 3 s cast is about 12 s, got ${healer.cooldowns.staff}`);
+  pass(`heal cast: 3 ticks x 12 HP to caster and allies within ${W.staff.radius} units only (healer ${healer.hp}, pal ${pal.hp}, far ${far.hp}), 15 s cooldown, caster slowed to ${slowMove.toFixed(2)} u/s`);
+
+  // --- Heal cap: at full health the ticks stop at 100 and the cooldown is still spent.
+  healer.hp = 95; pal.hp = 95;
+  healer.cooldowns.staff = 0;
+  arena.onMessage(H.c, { t: 'attack', aimX: 0, aimZ: 0 });
+  step(arena, 3200);
+  assert.equal(healer.hp, B.maxHp);
+  assert.equal(pal.hp, B.maxHp);
+  assert.ok(healer.cooldowns.staff > 11000, 'a capped heal still spends the full cooldown');
+  pass('heal caps at max HP and still spends the full 15 s cooldown');
+
+  // --- Cooldown gate: a second cast right after the first is refused with a deny.
+  const denyMark = out.length;
+  arena.onMessage(H.c, { t: 'attack', aimX: 0, aimZ: 0 });
+  assert.equal(healer.channel, null, 'no second channel while the staff is cooling down');
+  assert.ok(out.slice(denyMark).some((m) => m.t === 'deny' && m.weapon === 'staff'), 'attack during cooldown is denied');
+  pass('a second heal is refused while the staff is on cooldown');
+
+  // --- Bots: a hurt bot far from its target switches to the staff and heals itself.
+  const botClock = { t: 9_000_000 };
+  const botArena = new Arena({ now: () => botClock.t, bots: true, spawns: BOT_SPAWNS, pickupSpots: [] });
+  const botOut = [];
+  const human = fakeConn(botOut);
+  botArena.onMessage(human, { t: 'join', name: 'Tester', weapon: 'rings', room: 'bot-heal' });
+  const bstep = (ms) => {
+    const end = botClock.t + ms;
+    while (botClock.t < end) {
+      botClock.t = Math.min(end, botClock.t + 33);
+      botArena.tick(botClock.t);
+    }
+  };
+  bstep(120);
+  const bRoom = [...botArena.rooms.values()][0];
+  const bots = [...bRoom.players.values()].filter((p) => p.isBot);
+  assert.ok(bots.length >= 2, 'bots filled the room');
+  // Keep the human far away so the bot counts as "out of a fight" and calm enough to heal.
+  human.player.x = 70; human.player.z = 70;
+  for (const other of bots) {
+    other.bot.targetId = null;
+  }
+  const patient = bots[0];
+  const startHp = 30;
+  patient.hp = startHp;
+  assert.ok(patient.hp <= B.maxHp * B.bots.healBelow, 'bot is below the 45% heal threshold');
+  patient.bot.targetId = human.player.id;
+  // Keep every other bot busy thinking about the human far away so they do not brawl with the patient.
+  for (const other of bots.slice(1)) {
+    other.x = 60 + Math.random() * 6;
+    other.z = 60 + Math.random() * 6;
+    other.bot.targetId = human.player.id;
+    other.weapon = 'shield';
+    other.hp = 100;
+  }
+  let botCast = null;
+  let botHealed = false;
+  for (let i = 0; i < 130 && !botHealed; i += 1) {
+    bstep(50);
+    if (!botCast) botCast = botOut.find((m) => m.t === 'fx' && m.k === 'heal' && m.by === patient.id);
+    if (patient.hp > startHp && botCast) botHealed = true;
+  }
+  assert.ok(botCast, 'the hurt bot casts the healing staff');
+  assert.equal(botCast.amount, 12);
+  assert.equal(botCast.radius, W.staff.radius);
+  assert.ok(patient.hp >= startHp + 12, `hurt bot healed itself from ${startHp} to ${patient.hp}`);
+  const botTick = botOut.find((m) => m.t === 'fx' && m.k === 'healTick' && m.by === patient.id);
+  assert.ok(botTick && botTick.heal.some((h) => h.id === patient.id), 'bot heal tick includes the bot itself');
+  assert.ok(botTick.heal.every((h) => h.id === patient.id), 'bot heals do not heal other bots');
+  pass(`bot below 45% HP (${startHp} HP) switched to the staff away from the fight and healed to ${patient.hp} HP (${botTick.heal.length} target in radius)`);
 }
 
 async function main() {
@@ -1100,6 +1285,8 @@ async function main() {
     } finally {
       await botServer.close();
     }
+
+    healChecks();
 
     console.log(`\nPASS ${results.length} checks`);
   } finally {

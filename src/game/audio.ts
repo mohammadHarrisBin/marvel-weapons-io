@@ -414,6 +414,25 @@ export class AudioSynth {
     });
   }
 
+  /** Warm chime when the healing staff starts to channel. */
+  healCast(loud = true): void {
+    const g = loud ? 1 : 0.4;
+    [392, 523.25, 659.25, 783.99].forEach((f, i) => {
+      this.tone({ freq: f, endFreq: f * 1.01, type: 'sine', dur: 0.9, gain: 0.075 * g, delay: i * 0.07, attack: 0.03, send: 0.6 });
+      this.tone({ freq: f * 2, type: 'triangle', dur: 0.5, gain: 0.022 * g, delay: i * 0.07 + 0.02, attack: 0.02, send: 0.5 });
+    });
+    this.noise({ dur: 0.5, gain: 0.035 * g, type: 'highpass', freq: 3600, endFreq: 6200, send: 0.4 });
+  }
+
+  /** Soft two-note swell on each heal tick. */
+  healTick(loud = true): void {
+    const g = loud ? 1 : 0.35;
+    [659.25, 987.77].forEach((f, i) => {
+      this.tone({ freq: f, endFreq: f * 1.03, type: 'sine', dur: 0.36, gain: 0.06 * g, delay: i * 0.06, attack: 0.02, send: 0.55 });
+    });
+    this.tone({ freq: 1318.51, type: 'triangle', dur: 0.22, gain: 0.025 * g, delay: 0.1, send: 0.5 });
+  }
+
   pickup(): void {
     const notes = [659.25, 987.77, 1318.51, 1760];
     notes.forEach((n, i) => {

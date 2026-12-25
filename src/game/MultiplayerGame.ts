@@ -19,6 +19,7 @@ import {
   RepulsorModel,
   ShieldModel,
   SlingRingModel,
+  StaffModel,
   createGauntlet,
   createHeroPlayer,
   createMjolnir,
@@ -26,6 +27,7 @@ import {
   createRepulsor,
   createShield,
   createSlingRing,
+  createStaff,
   paletteForId,
 } from './props';
 import { HeroRig, pickHero, type GameAssets } from './assets';
@@ -86,12 +88,20 @@ interface NetPlayer {
   prot: boolean;
 }
 
-type FxKind = 'rings' | 'mjolnir' | 'shield' | 'palm' | 'unibeam' | 'snap' | 'portal' | 'portalBoom';
+type FxKind = 'rings' | 'mjolnir' | 'shield' | 'palm' | 'unibeam' | 'snap' | 'portal' | 'portalBoom' | 'heal' | 'healTick' | 'healEnd';
 
 interface HitInfo {
   id: string;
   dmg: number;
   killed: boolean;
+  x: number;
+  z: number;
+}
+
+interface HealEntry {
+  id: string;
+  amount: number;
+  hp: number;
   x: number;
   z: number;
 }
@@ -111,6 +121,11 @@ interface FxMsg {
   tx?: number;
   tz?: number;
   hits?: HitInfo[];
+  heal?: HealEntry[];
+  radius?: number;
+  amount?: number;
+  castMs?: number;
+  tickMs?: number;
 }
 
 interface KillMsg {
@@ -137,6 +152,17 @@ interface Actor {
   gauntlet: GauntletModel;
   repulsor: RepulsorModel;
   sling: SlingRingModel;
+  staff: StaffModel;
+  staffPivot: THREE.Group;
+  healGroup: THREE.Group;
+  healRingMat: THREE.MeshBasicMaterial;
+  healDiscMat: THREE.MeshBasicMaterial;
+  healCoreMat: THREE.MeshBasicMaterial;
+  healT: number;
+  healDur: number;
+  healScale: number;
+  healGlowT: number;
+  healGlow: THREE.Sprite;
   shieldMount: THREE.Group;
   shieldMountModel: ShieldModel;
   orbitGroup: THREE.Group;
@@ -284,6 +310,25 @@ interface CastOpts {
   tz?: number;
 }
 
+/** Soft plus-sign sprite texture for the heal effect. */
+let plusTex: THREE.CanvasTexture | null = null;
+function plusTexture(): THREE.CanvasTexture {
+  if (plusTex) return plusTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, 64, 64);
+  g.shadowColor = 'rgba(140,255,220,0.95)';
+  g.shadowBlur = 10;
+  g.fillStyle = '#eafff8';
+  g.fillRect(24, 10, 16, 44);
+  g.fillRect(10, 24, 44, 16);
+  plusTex = new THREE.CanvasTexture(c);
+  plusTex.colorSpace = THREE.SRGBColorSpace;
+  return plusTex;
+}
+
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 const damp = (cur: number, target: number, lambda: number, dt: number): number =>
   cur + (target - cur) * (1 - Math.exp(-lambda * dt));
@@ -332,6 +377,11 @@ function weaponColor(k: FxKind | WeaponId): string {
     case 'gauntlet':
     case 'snap':
       return '#ffcf7a';
+    case 'staff':
+    case 'heal':
+    case 'healTick':
+    case 'healEnd':
+      return '#4de3a8';
     case 'sling':
     case 'portal':
     case 'portalBoom':
@@ -368,6 +418,8 @@ export class ArenaClient {
   private weapon: WeaponId = 'rings';
   private localAlive = true;
   private localBlocking = false;
+  private localHealUntil = 0;
+  private healFlits: { sp: THREE.Sprite; mat: THREE.SpriteMaterial; born: number; life: number; x: number; y: number; z: number }[] = [];
   private playerPos = new THREE.Vector3(0, 0, 0.4);
   private facingPoint = new THREE.Vector3(0, 1.4, -5);
 
@@ -523,6 +575,49 @@ export class ArenaClient {
   /** Hand over the loaded CC0 models. Call before connect so actors spawn with them. */
   setAssets(assets: GameAssets | null): void {
     this.assets = assets;
+    if (assets && !assets.envMap) assets.envMap = this.buildEnvMap();
+  }
+
+  /**
+   * Small procedural environment map (warm sky above, cool blue yard walls, gold forge glow)
+   * baked once. It gives armour plates and gold trim a soft realistic reflection without
+   * loading an HDRI.
+   */
+  private buildEnvMap(): THREE.Texture | null {
+    try {
+      const envScene = new THREE.Scene();
+      const geo = new THREE.SphereGeometry(20, 16, 12);
+      const colors: number[] = [];
+      const pos = geo.attributes.position;
+      const cTop = new THREE.Color('#3a2a20');
+      const cMid = new THREE.Color('#31476e');
+      const cBot = new THREE.Color('#1a1d28');
+      const tmp = new THREE.Color();
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i) / 20;
+        if (y > 0) tmp.copy(cMid).lerp(cTop, Math.min(1, y * 1.4));
+        else tmp.copy(cMid).lerp(cBot, Math.min(1, -y * 1.6));
+        colors.push(tmp.r, tmp.g, tmp.b);
+      }
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      envScene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+      // A bright warm patch (forge) and a cool patch (sky window) give the metal highlights somewhere to come from.
+      const warm = new THREE.Mesh(new THREE.CircleGeometry(4, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 3, 1.2) }));
+      warm.position.set(0, 2, -12);
+      envScene.add(warm);
+      const cool = new THREE.Mesh(new THREE.CircleGeometry(5, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 2.2, 4.5) }));
+      cool.position.set(10, 6, 4);
+      cool.lookAt(0, 0, 0);
+      envScene.add(cool);
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const rt = pmrem.fromScene(envScene, 0.04);
+      pmrem.dispose();
+      geo.dispose();
+      return rt.texture;
+    } catch (err) {
+      console.warn('[env] environment map failed', err);
+      return null;
+    }
   }
 
   connect(info: JoinInfo): Promise<void> {
@@ -1072,6 +1167,19 @@ export class ArenaClient {
   }
 
   private handleFx(fx: FxMsg): void {
+    if (fx.k === 'heal') {
+      this.startHealChannel(fx.by, fx.x, fx.z, fx.radius ?? W.staff.radius, fx.castMs ?? W.staff.castMs);
+      return;
+    }
+    if (fx.k === 'healTick') {
+      this.applyHealTick(fx.heal ?? []);
+      return;
+    }
+    if (fx.k === 'healEnd') {
+      const a = this.actors.get(fx.by);
+      if (a) a.healT = 0;
+      return;
+    }
     const isSelf = fx.by === this.myId;
     const actor = this.actors.get(fx.by);
     if (fx.k === 'portalBoom') {
@@ -1400,7 +1508,7 @@ export class ArenaClient {
     let model: PlayerModel;
     let rig: HeroRig | null = null;
     if (hero) {
-      const built = createHeroPlayer(palette, hero);
+      const built = createHeroPlayer(palette, hero, this.assets?.hairs ?? {}, this.assets?.envMap ?? null);
       model = built.model;
       rig = built.rig;
     } else {
@@ -1418,11 +1526,11 @@ export class ArenaClient {
     handHammer.group.scale.setScalar(0.95);
     hammerPivot.add(handHammer.group);
     if (rig) {
-      // KayKit handslot axes in idle: +X points down the arm, +Y forward, +Z across the palm.
-      // Turn the hammer so its head rises above the fist and leans out from the hat brim.
-      hammerPivot.position.set(0, 0.02, 0.12);
-      hammerPivot.rotation.set(0, -0.38, -Math.PI / 2);
-      hammerPivot.scale.setScalar(1.45);
+      // Human rig: the hand bone's +Y runs down the arm to the fingers, so a weapon
+      // rotated half a turn about X stands upright when the arm hangs at the side.
+      hammerPivot.position.set(0, 0.13, 0.03);
+      hammerPivot.rotation.set(Math.PI, 0, 0.12);
+      hammerPivot.scale.setScalar(0.68);
     } else {
       hammerPivot.position.set(0, 0.04, 0.03);
     }
@@ -1436,18 +1544,17 @@ export class ArenaClient {
       // Mount the forearm gear on the right-hand bone: fingers/muzzle run down the arm,
       // stones and the emitter strip face outward.
       const gauntletPivot = new THREE.Group();
-      gauntletPivot.position.set(-0.04, 0.12, 0.16);
-      gauntletPivot.rotation.set(0, 0, Math.PI / 2);
-      gauntletPivot.scale.setScalar(1.45);
-      gauntlet.group.rotation.set(0, Math.PI, 0);
+      gauntletPivot.position.set(0, 0.11, 0.07);
+      gauntletPivot.rotation.set(Math.PI, 0, 0);
+      gauntletPivot.scale.setScalar(0.7);
       gauntletPivot.add(gauntlet.group);
       model.handR.add(gauntletPivot);
 
-      // Arm cannon points straight ahead out of the fist, like a forearm blaster.
+      // Arm cannon sits on the forearm pointing down the arm.
       const repulsorPivot = new THREE.Group();
-      repulsorPivot.position.set(-0.12, 0.12, 0.14);
-      repulsorPivot.rotation.set(0, 0, Math.PI);
-      repulsorPivot.scale.setScalar(1.7);
+      repulsorPivot.position.set(0, 0.13, 0.05);
+      repulsorPivot.rotation.set(Math.PI, 0, 0);
+      repulsorPivot.scale.setScalar(0.72);
       repulsorPivot.add(repulsor.group);
       model.handR.add(repulsorPivot);
     } else {
@@ -1460,14 +1567,80 @@ export class ArenaClient {
     const sling = createSlingRing();
     if (rig) {
       // Ring disc faces forward out of the palm.
-      sling.group.position.set(0, 0.14, 0.09);
+      sling.group.position.set(0, 0.12, 0.04);
       sling.group.rotation.set(-Math.PI / 2, 0, 0);
-      sling.group.scale.setScalar(1.45);
+      sling.group.scale.setScalar(0.86);
     } else {
       sling.group.position.set(0.02, -0.13, 0.11);
       sling.group.rotation.set(1.05, 0.25, 0);
     }
     model.handL.add(sling.group);
+
+    // Healing staff in the right hand, held upright.
+    const staff = createStaff();
+    const staffPivot = new THREE.Group();
+    if (rig) {
+      staff.group.scale.setScalar(0.82);
+      staffPivot.position.set(0, 0.1, -0.02);
+      staffPivot.rotation.set(Math.PI, 0, 0);
+    } else {
+      staff.group.scale.setScalar(0.86);
+      staffPivot.position.set(0.02, 0.04, 0.05);
+      staffPivot.rotation.set(0.2, 0, 0);
+    }
+    staffPivot.add(staff.group);
+    model.handR.add(staffPivot);
+
+    // Heal channel aura: a teal ring on the floor, a soft disc and a rising glow.
+    const healGroup = new THREE.Group();
+    const healRingMat = new THREE.MeshBasicMaterial({
+      color: '#5cf2bd',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    });
+    const healDiscMat = new THREE.MeshBasicMaterial({
+      color: '#2fd9a4',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    });
+    const healCoreMat = new THREE.MeshBasicMaterial({
+      color: '#b9ffe8',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    });
+    const healDisc = new THREE.Mesh(new THREE.CircleGeometry(4.5, 44), healDiscMat);
+    healDisc.rotation.x = -Math.PI / 2;
+    healDisc.position.y = 0.07;
+    healDisc.renderOrder = 3;
+    healGroup.add(healDisc);
+    const healRing = new THREE.Mesh(new THREE.RingGeometry(4.34, 4.5, 56), healRingMat);
+    healRing.rotation.x = -Math.PI / 2;
+    healRing.position.y = 0.085;
+    healRing.renderOrder = 4;
+    healGroup.add(healRing);
+    const healCore = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.2, 32), healCoreMat);
+    healCore.rotation.x = -Math.PI / 2;
+    healCore.position.y = 0.09;
+    healCore.renderOrder = 4;
+    healGroup.add(healCore);
+    healGroup.visible = false;
+    scene.add(healGroup);
+
+    const healGlow = makeGlowSprite('#7dffd8', 2.4, 0);
+    healGlow.position.set(0, 1.15, 0);
+    root.add(healGlow);
 
     // Shield carried on the back / guard arm
     const shieldMount = new THREE.Group();
@@ -1578,6 +1751,17 @@ export class ArenaClient {
       gauntlet,
       repulsor,
       sling,
+      staff,
+      staffPivot,
+      healGroup,
+      healRingMat,
+      healDiscMat,
+      healCoreMat,
+      healT: 0,
+      healDur: 3,
+      healScale: 1,
+      healGlowT: 0,
+      healGlow,
       shieldMount,
       shieldMountModel,
       orbitGroup,
@@ -1653,6 +1837,7 @@ export class ArenaClient {
     actor.gauntlet.group.visible = w === 'gauntlet';
     actor.repulsor.group.visible = w === 'repulsor';
     actor.sling.group.visible = w === 'sling';
+    actor.staff.group.visible = w === 'staff' && actor.alive;
     actor.shieldMount.visible = w === 'shield' && actor.shieldFlights === 0;
     actor.orbitGroup.visible = w === 'rings' && actor.alive;
   }
@@ -1661,7 +1846,7 @@ export class ArenaClient {
     const actor = this.actors.get(id);
     if (!actor) return;
     this.actors.delete(id);
-    this.scene.remove(actor.root, actor.orbitGroup, actor.blockDome);
+    this.scene.remove(actor.root, actor.orbitGroup, actor.blockDome, actor.healGroup);
     actor.rig?.dispose();
     actor.tagTex.dispose();
     (actor.tag.material as THREE.SpriteMaterial).dispose();
@@ -1793,7 +1978,7 @@ export class ArenaClient {
 
     if (actor.rig) {
       // Skinned hero: AnimationMixer drives idle / run / block / one-shot attacks.
-      actor.rig.update(dt, actor.moveAmt > 0.25, blocking);
+      actor.rig.update(dt, actor.moveAmt > 0.25, blocking, actor.healT > 0);
     } else {
     // ----- Arm / torso pose
     const ap = clamp(actor.attackPulse, 0, 1);
@@ -1978,6 +2163,7 @@ export class ArenaClient {
     p.capeTrimR.position.z = -0.345 - 0.4 * (1 - Math.cos(capeSwing));
     }
 
+    this.updateHealFx(actor, dt);
     this.updateActorWeaponIdle(actor, dt, charging, charge, chargeKind, blocking);
     this.updateNameTag(actor);
   }
@@ -2148,6 +2334,7 @@ export class ArenaClient {
     }
     this.pressing = false;
     this.dragging = false;
+    this.localHealUntil = 0;
     if (this.chargeGlow) this.chargeGlow.visible = false;
     this.swapOptimisticUntil = performance.now() + SWAP_MS;
     this.send({ t: 'switch', weapon: id });
@@ -2763,6 +2950,20 @@ export class ArenaClient {
     }
 
     for (const actor of this.actors.values()) this.updateActor(actor, dt, activeAim);
+    for (let i = this.healFlits.length - 1; i >= 0; i--) {
+      const f = this.healFlits[i];
+      const age = this.elapsed - f.born;
+      if (age >= f.life) {
+        this.scene.remove(f.sp);
+        f.mat.dispose();
+        this.healFlits.splice(i, 1);
+        continue;
+      }
+      const k = age / f.life;
+      f.sp.position.set(f.x + Math.sin(age * 3 + i) * 0.16, f.y + age * 1.5, f.z + Math.cos(age * 2.4 + i) * 0.12);
+      f.mat.opacity = (1 - k) * 0.95;
+      f.sp.scale.setScalar(0.32 + 0.3 * Math.sin(Math.min(1, age * 3) * Math.PI * 0.5));
+    }
 
     this.updateAimMarker(dt, activeAim);
     this.shake = Math.max(0, this.shake - dt * 2.6);
@@ -3051,7 +3252,9 @@ export class ArenaClient {
     if (weapon === 'repulsor') k = heavy ? 'unibeam' : 'palm';
     else if (weapon === 'gauntlet') k = 'snap';
     else if (weapon === 'sling') k = 'portal';
+    else if (weapon === 'staff') k = 'heal';
     else k = weapon;
+    if (weapon === 'staff') this.localHealUntil = now + W.staff.castMs;
     const target = aim.target && aim.target.alive ? aim.target : null;
     const chain = weapon === 'shield' && target ? this.predictChain(target, actor) : [];
     let tx: number | undefined;
@@ -3125,6 +3328,7 @@ export class ArenaClient {
       charge: this.charge,
       charging: this.charging,
       blocking: this.localBlocking && this.weapon === 'shield' && this.localAlive,
+      healingMs: this.localAlive ? Math.max(0, this.localHealUntil - performance.now()) : 0,
       protected: this.protected,
       ping: this.pingMs,
       playerCount: this.playerCount,
@@ -3434,6 +3638,117 @@ export class ArenaClient {
 
   // ------------------------------------------------------------ Hits, kill feedback
 
+  // ------------------------------------------------------------ Healing staff
+
+  private startHealChannel(byId: string, x: number, z: number, radius: number, castMs: number): void {
+    const actor = this.actors.get(byId);
+    if (!actor) return;
+    actor.healT = castMs / 1000;
+    actor.healDur = Math.max(0.5, castMs / 1000);
+    const sc = radius / W.staff.radius;
+    actor.healScale = sc;
+    actor.healGroup.position.set(x, 0, z);
+    actor.healGroup.scale.set(sc, 1, sc);
+    actor.healGroup.visible = true;
+    this.setActorAttack(actor, 'generic', 0.6);
+    const isMe = byId === this.myId;
+    const myActor = this.actors.get(this.myId);
+    this.audio.healCast(isMe || (!!myActor && myActor.pos.distanceTo(actor.pos) < 14));
+    const c = new THREE.Vector3(x, 0.35, z);
+    this.glowFx(c, '#4de3a8', 1.2, radius * 1.6, 0.6, 0.8);
+    this.burstSparks(new THREE.Vector3(x, 0.6, z), 22, ['#7dffd8', '#4de3a8', '#eafff7'], 3.2, {
+      size: 0.13,
+      life: 1.1,
+      gravity: 1.4,
+      up: 2.6,
+    });
+  }
+
+  private applyHealTick(heal: HealEntry[]): void {
+    if (!heal.length) return;
+    let nearMe = false;
+    const me = this.myId;
+    for (const h of heal) {
+      const actor = this.actors.get(h.id);
+      const isMe = h.id === me;
+      const myActor = this.actors.get(me);
+      if (isMe || (actor && myActor && myActor.pos.distanceTo(actor.pos) < 16)) nearMe = true;
+      this.popupAt(new THREE.Vector3(h.x, 2.35, h.z), `+${h.amount}`, 'heal');
+      if (actor) {
+        actor.healGlowT = 1;
+        actor.hp = Math.max(actor.hp, h.hp);
+        // Floating plus signs that rise and fade above the healed hero.
+        const base = new THREE.Vector3(actor.pos.x, 1.2, actor.pos.z);
+        for (let i = 0; i < 7; i++) {
+          const p = base.clone().add(new THREE.Vector3(rand(-0.5, 0.5), rand(0.1, 1.1), rand(-0.5, 0.5)));
+          this.healPlus(p, 0.9 + rand(0, 0.4));
+          this.burstSparks(p, 3, ['#7dffd8', '#b9ffe8'], 1.4, { size: 0.09, life: 0.8, gravity: -2.2, up: 1.6 });
+        }
+      }
+    }
+    if (nearMe) this.audio.healTick(true);
+    if (heal.some((h) => h.id === me)) this.cb.onFlash('heal');
+  }
+
+  /** A small rising plus sign (two crossed quads) for the heal effect. */
+  private healPlus(pos: THREE.Vector3, life: number): void {
+    const mat = new THREE.SpriteMaterial({
+      map: plusTexture(),
+      color: '#9dffdf',
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.position.copy(pos);
+    sp.scale.setScalar(0.42);
+    this.scene.add(sp);
+    const born = this.elapsed;
+    this.healFlits.push({ sp, mat, born, life, x: pos.x, z: pos.z, y: pos.y });
+  }
+
+  private updateHealFx(actor: Actor, dt: number): void {
+    // Channel aura on the ground and staff pulse.
+    if (actor.healT > 0) {
+      actor.healT = Math.max(0, actor.healT - dt);
+      const frac = clamp(actor.healT / Math.max(0.3, actor.healDur), 0, 1);
+      const g = actor.healGroup;
+      g.position.set(actor.pos.x, 0, actor.pos.z);
+      g.visible = true;
+      const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 6.2);
+      const ringScale = actor.healScale * (0.94 + 0.06 * frac + 0.015 * pulse);
+      g.scale.set(ringScale, 1, ringScale);
+      actor.healRingMat.opacity = 0.55 + 0.3 * pulse;
+      actor.healDiscMat.opacity = 0.1 + 0.05 * pulse;
+      actor.healCoreMat.opacity = 0.45 + 0.3 * pulse;
+      const core = g.children[2];
+      if (core) core.rotation.z = this.elapsed * 1.6;
+      actor.staff.gemMat.emissiveIntensity = 2.6 + 2.4 * pulse;
+      (actor.staff.glow.material as THREE.SpriteMaterial).opacity = 0.55 + 0.3 * pulse;
+      if (actor.healT <= 0) g.visible = false;
+    } else if (actor.healGroup.visible) {
+      actor.healGroup.visible = false;
+    }
+    // Soft glow on a healed hero.
+    if (actor.healGlowT > 0) {
+      actor.healGlowT = Math.max(0, actor.healGlowT - dt * 1.8);
+      const gm = actor.healGlow.material as THREE.SpriteMaterial;
+      gm.opacity = actor.healGlowT * 0.55;
+      actor.healGlow.scale.setScalar(2.2 + (1 - actor.healGlowT) * 0.9);
+    } else if ((actor.healGlow.material as THREE.SpriteMaterial).opacity > 0) {
+      (actor.healGlow.material as THREE.SpriteMaterial).opacity = 0;
+    }
+    // Idle staff gem shimmer when the staff is equipped.
+    if (actor.weapon === 'staff' && actor.healT <= 0) {
+      const s = 0.5 + 0.5 * Math.sin(this.elapsed * 4.4 + actor.walkPhase);
+      actor.staff.gemMat.emissiveIntensity = 1.9 + 0.9 * s;
+      (actor.staff.glow.material as THREE.SpriteMaterial).opacity = 0.45 + 0.2 * s;
+      actor.staff.ring.rotation.z += dt * 1.3;
+    }
+  }
+
   private applyHits(hits: HitInfo[], byId: string, k: FxKind): void {
     const groups = new Map<string, { dmg: number; killed: boolean; x: number; z: number }>();
     for (const h of hits) {
@@ -3502,6 +3817,7 @@ export class ArenaClient {
           this.localBlocking = false;
           this.pressing = false;
           this.killChain = 0;
+          this.localHealUntil = 0;
           for (const w of WEAPON_IDS) this.optimisticUntil[w] = 0;
           this.audio.stopBlock(true);
           this.audio.death();
@@ -3543,6 +3859,10 @@ export class ArenaClient {
   private playCastVisual(k: FxKind, actor: Actor, opts: CastOpts): void {
     if (k === 'portalBoom') {
       this.portalBoomVisuals(opts.tx ?? opts.aimX, opts.tz ?? opts.aimZ);
+      return;
+    }
+    if (k === 'heal') {
+      this.startHealChannel(actor.id, actor.pos.x, actor.pos.z, W.staff.radius, W.staff.castMs);
       return;
     }
     switch (k) {

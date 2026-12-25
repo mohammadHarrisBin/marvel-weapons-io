@@ -220,7 +220,10 @@ export function EntryScreen({
       </form>
       <div className="entry-foot">
         <span>Send the link to a friend.</span>
-        <span className="entry-credit">3D models: KayKit Adventurers (Kay Lousberg, CC0) · Kenney Blaster Kit (CC0)</span>
+        <span className="entry-credit">
+          Bodies + animations: Quaternius Universal Base Characters, UAL 1+2 (CC0) · Hair: Quaternius (CC0) · Shield: KayKit (CC0) · Blaster: Kenney (CC0) ·
+          Armour and staff built in code · Fonts: Barlow (SIL OFL)
+        </span>
       </div>
     </div>
   );

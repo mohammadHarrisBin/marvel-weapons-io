@@ -1,8 +1,8 @@
 # Armory Yard
 
-A real-time multiplayer .io weapons arena in the browser. One big open arena, six legendary weapons in your pocket, AI bots that fill the yard so you always have someone to fight, and glowing lightning pickups that speed up your next move. Open a link, type a name, and fight friends on phone or desktop.
+A real-time multiplayer .io weapons arena in the browser. One big open arena, seven legendary weapons in your pocket (including a healing staff), AI bots that fill the yard so you always have someone to fight, and glowing lightning pickups that speed up your next move. Open a link, type a name, and fight friends on phone or desktop.
 
-Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Fighters and two weapons are real rigged 3D models from free CC0 packs; the rest of the weapons, the whole arena and every texture are generated in code, and every sound is synthesized with the Web Audio API. See [docs/ASSETS.md](docs/ASSETS.md) for sources and licences.
+Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Fighters are realistic rigged humans from a free CC0 pack (Universal Base Characters + Universal Animation Library by Quaternius), dressed in armour built in code; two weapons are CC0 models, the rest of the weapons, the whole arena and every texture are generated in code, and every sound is synthesized with the Web Audio API. See [docs/ASSETS.md](docs/ASSETS.md) for sources and licences.
 
 ## Play now
 
@@ -32,6 +32,14 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 | --- | --- | --- |
 | ![Aim line locked to a rival, rings ready to release](docs/screenshots/arena-phone-aim.png) | ![Compact join screen](docs/screenshots/entry-phone-360.png) | ![Landscape join screen](docs/screenshots/entry-landscape.png) |
 
+| Healing Staff cast (phone, fight) | Healing Staff in a fight (desktop) |
+| --- | --- |
+| ![Heal ring, green sparkles and HEALING HUD on a phone](docs/screenshots/arena-phone-fight.png) | ![Heal ring around the caster with the staff raised](docs/screenshots/healer-fight.png) |
+
+| Hero: Warden | Hero: Raider | Hero: Sentinel |
+| --- | --- | --- |
+| ![Warden: buzz cut, beard, chest plates and quilted sleeves](docs/screenshots/hero-warden.png) | ![Raider: long hair, beard, chest plates](docs/screenshots/hero-raider.png) | ![Sentinel: bun hair, quilted armour and plates](docs/screenshots/hero-sentinel.png) |
+
 ## What is in the game
 
 - **Shared real-time arena.** Everyone in a room fights in the same 3D arena. Names and health bars float above fighters. Snapshots stream at 20 Hz from an authoritative 30 Hz server loop.
@@ -40,15 +48,15 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 - **No more stuck or blocked movement.** The player collision circle is only 0.42 units wide, walls and props push the circle out along the shallowest side so you slide along them at full speed, and corners cannot trap you. If a player ever ends up inside an obstacle, the unstuck rule moves them to the nearest free spot. All 20 spawn points are open ground with at least 0.9 units of clearance, and a test checks that.
 - **Bright and easy to read.** The yard is a bright dusk, not a dark cave: strong ambient, hemisphere and key lights, a lit sky dome, lighter fog and mid-bright stone, plus a light UI vignette, so the arena reads clearly on a phone screen outdoors while keeping its mood.
 - **Bots to fight alone.** Server-side AI fighters fill any room to six fighters (five bots when you are alone, at least two bots even in a busy room). They have names like *Bot Mjolnir* and *Bot Repulsor*, walk the arena, switch weapons, take cover behind walls, shoot and respawn. They count on the leaderboard and in the kill feed, and they leave when the last human leaves.
-- **All six weapons, switch any time.** You carry every weapon for the whole match. Swap mid-fight with keys `1`–`6`, `Q`/`E`, right-click or the dock, but each swap takes a short pause (0.48 s) and every weapon keeps its own cooldown. No firing every weapon at once.
+- **All seven weapons, switch any time.** You carry every weapon for the whole match. Swap mid-fight with keys `1`–`7`, `Q`/`E`, right-click or the dock, but each swap takes a short pause (0.48 s) and every weapon keeps its own cooldown. No firing every weapon at once.
 - **Lightning pickups.** Fourteen glowing gold lightning bolts float around the arena. Walk over one and it cuts 2.6 s off every cooldown, with a gold burst and a chime. The pickup then moves to a new random spot and comes back 12 seconds later.
 - **Navigation map.** A live minimap sits in the top corner on phone and desktop. It shows the arena, walls and cover, your arrow and facing, rivals, bots and lightning pickups.
-- **Six weapons, six play styles.** Each weapon has its own model, animation, range, cooldown, effect and counterplay. See the table below.
+- **Seven weapons, seven play styles.** Each weapon has its own model, animation, range, cooldown, effect and counterplay, including a Healer that heals you and nearby allies. See the table below.
 - **.io flow.** Type a name on first load (2 to 14 characters), pick your first weapon, and enter. The game remembers your name and weapon in `localStorage`.
 - **Rooms and sharing.** The default room is Yard 01. `?room=your-room` opens a private room name, and the **Share** button sends the link via the native share sheet, clipboard or a copy prompt. Up to 12 humans per room plus bots.
 - **Kill feed and scoreboard.** The live leaderboard sorts by kills, then score. Score is damage dealt plus 100 per kill. Kill credit always goes to the weapon that landed the last hit.
 - **Respawn.** Fall and you respawn after 2 seconds with 2 seconds of spawn protection. Attacking removes your protection.
-- **Clean, de-crammed HUD.** One font family and one palette (deep navy with gold, teal and violet accents) across the game. On a phone the screen keeps only what you need: a small health + weapon card, the minimap, a collapsible ranks panel, a thin fading kill feed, and the six-weapon dock. The weapon info panel folds into the dock on small screens, and the action button shows the cooldown time. All controls are at least 44 px, safe-area insets are respected, and the layout is checked at 360 x 640, 390 x 844, a landscape phone and desktop with no overlap or sideways scroll.
+- **Clean, de-crammed HUD.** One font family and one palette (deep navy with gold, teal and violet accents) across the game. On a phone the screen keeps only what you need: a small health + weapon card, the minimap, a collapsible ranks panel, a thin fading kill feed, and the seven-weapon dock (two rows of 4 + 3 on a phone held upright, one row on its side). The weapon info panel folds into the dock on small screens, and the action button shows the cooldown time. All controls are at least 44 px, safe-area insets are respected, and the layout is checked at 360 x 640, 390 x 844, a landscape phone and desktop with no overlap or sideways scroll.
 - **Phone first.** The left pad moves, drag the yard to look, tap the yard or a rival to aim and attack, and use the round action button (tap or hold to charge). **NEXT**, **BLOCK** and the bottom dock switch or guard. Sound, copy-link and a compact controls reminder sit under the ranks panel. Desktop uses WASD, mouse and keyboard.
 - **No accounts, no payments, no database.** One process serves the client and WebSocket endpoint.
 
@@ -79,7 +87,7 @@ The collision boxes and line-of-sight rules for every wall, pillar, ruin, crate,
 | Hold click or `Space` (Mjolnir, Repulsor) | Charge, release for lightning or the unibeam |
 | Drag | Look around |
 | Hold `F` (Shield) | Block stance |
-| `1` – `6`, `Q` / `E`, right-click | Swap weapon (0.48 s pause) |
+| `1` – `7`, `Q` / `E`, right-click | Swap weapon (0.48 s pause) |
 
 ### Phone
 
@@ -108,10 +116,11 @@ All numbers live in [`shared/balance.json`](shared/balance.json) and are used by
 | Repulsor | Palm blasts; hold to charge the unibeam | 0.38 s palm / 3.2 s beam | 14 palm damage; beam 34 + 14 × charge, radius 1.15, range 20 |
 | Infinity Gauntlet | Close-range snap | 12 s | 60 damage in radius 5.5 around the caster |
 | Sling Ring | Portal strike at a target point | 2.6 s | 42 damage, radius 3, lands 550 ms after cast, cast range 16 |
+| Healing Staff | Channel a heal ring around you | 15 s | +12 HP per second for 3 s (36 HP) to you and allies within 4.5 units; you move at 45% speed while casting; cancelled on weapon swap or death |
 
 Arena rules: 100 HP, move speed 5.6, player collision radius 0.42, swap pause 0.48 s, respawn 2 s, spawn protection 2 s, kill bonus 100. New humans get a 20 s warm-up: bots aim wider, shoot slower and deal 55% damage to them. Crates and crystals never block movement; only walls and pillars do. Hits push the victim back a little (more for heavy weapons), and cooldowns were lengthened in round 5 so a fight lasts a few seconds instead of one shot. The gauntlet only hits nearby rivals, the sling portal lands after a short delay so targets can step out, and the shield block turns a 60-damage ring barrage into 20.
 
-Bots use the same weapons and rules with small handicaps: 0.85 × damage, 1.3 × cooldown, 0.88 × speed and a random aim spread of about 1 unit. Shield bots guard for a moment when they are hurt at low health. Bots prefer a target that no other bot is already chasing, so the whole yard does not swarm one player. Spawn points are picked as far as possible from living fighters, so respawns land away from a fight.
+Bots use the same weapons and rules with small handicaps: 0.85 × damage, 1.3 × cooldown, 0.88 × speed and a random aim spread of about 1 unit. Shield bots guard for a moment when they are hurt at low health. When a bot drops below 45% HP and its target is more than 9 units away, it swaps to the Healing Staff, backs off and channels a heal on itself (bots only heal themselves). A healer can never out-heal focused fire: the staff gives 36 HP over 3 s while a shield barrage does 20-60 in about a second, and while casting the healer is slowed to 45% speed and glows, so it can be punished. Bots prefer a target that no other bot is already chasing, so the whole yard does not swarm one player. Spawn points are picked as far as possible from living fighters, so respawns land away from a fight.
 
 Pickups: 14 on the map at once, 12 s respawn, each one cuts 2.6 s from every weapon cooldown. Only human players collect them.
 
@@ -141,12 +150,13 @@ Multiplayer test with real WebSocket clients:
 npm run test:mp
 ```
 
-It runs 26 checks in four groups:
+It runs 31 checks in five groups:
 
-- **Layout and collision (6):** arena size and open centre, every spawn point clear of props, wide gaps in wall lines, diagonal walk into a wall slides along it, corners never trap the player, and a player placed inside an obstacle is moved to the nearest free spot.
+- **Layout and collision (7):** arena size and open centre, the Healing Staff is slot 7 with the two-row / one-row dock rules, every spawn point clear of props, wide gaps in wall lines, diagonal walk into a wall slides along it, corners never trap the player, and a player placed inside an obstacle is moved to the nearest free spot.
 - **Live multiplayer (13):** joining, the pickup list, room isolation, seeing each other, server-authoritative movement, ring damage, shield block reduction, the weapon swap delay, per-weapon cooldowns, charged Mjolnir kill credit, respawn with protection, sling portal delay, lightning pickup cooldown cut and relocation, and the health endpoint. Then a live wall-slide check over WebSocket.
 - **Latency and packet loss:** a real client socket delayed by 75 ms each way (150 ms round trip) with 10% of inputs dropped walks a 3.6 s course using the shared prediction code; it checks steady 20 Hz input, eased corrections, zero hard snaps, no visible frame jump, and that prediction settles close to the server position.
 - **Bots (5):** a solo player sees five bots, bots move and attack, the solo player gets a kill credited against a bot, the kill counts on the scoreboard, the bot respawns, and bots leave with the last human.
+- **Healer (4, in-process Arena with a mock clock):** a heal cast gives 3 ticks x 12 HP to the caster and allies within 4.5 units only, with 15 s cooldown and a 45% slow while casting; the heal caps at 100 HP and still spends the cooldown; a second cast on cooldown is refused; a bot below 45% HP away from the fight switches to the staff and heals itself.
 
 ## Deploy permanent hosting
 
@@ -185,7 +195,8 @@ src/
     Icons.tsx           Inline SVG weapon icons, preview art and UI icons
   game/
     MultiplayerGame.ts  WebSocket client, prediction, camera, pickups, input, weapon FX
-    assets.ts           Lazy loader for the CC0 GLB pack, HeroRig (AnimationMixer, tints, bone mounts)
+    assets.ts           Lazy loader for the CC0 GLB pack, HeroRig (AnimationMixer, tints, bone mounts, look picking)
+    armour.ts           Procedural armour: chest plates, shoulder caps, sleeves, belt, boots, cape (PBR)
     props.ts            Procedural fallback fighter, sculpted weapon models, prop models
     textures.ts         Procedural canvas textures: stone, grime, metal, wood, banners, shadows
     yard.ts             Open arena scene: zones, landmarks, decor, obstacles, lights, fog, sky
@@ -215,6 +226,24 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 - **Rendering.** Three.js renders the arena, rigged heroes, weapons, pickups, particles and beams with fog and no shadow maps. Fighters are skinned CC0 models animated with `AnimationMixer` (crossfade idle / run / block, one-shot attack, hit and death), with a colour tint and a ground ring per player. Weapons sit on hand-bone mounts. Materials use small procedural canvas textures plus soft contact-shadow planes, and glow is drawn with additive sprites. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.
 - **Real models, with fallback.** The entry screen loads about 2.1 MB of compressed models (meshopt) lazily with a progress bar. If a file fails to load, the game logs a warning and uses the procedural fighter or weapon instead, so play never blocks.
 - **Hit feel.** Hits spark, flash the victim, show floating damage numbers (red when you are hit), push the target back and shake the camera a little on heavy blows. Kills show a score popup, a kill sound and named streaks (Double Kill, Triple Threat, Rampage, Unstoppable, Legendary). A respawn shows a short READY popup with the spawn shield, and the death card names your killer and shows a quick tip.
+
+## Round 8: Healer and realistic human fighters
+
+**Healer (7th dock slot: Healing Staff).** Liable short cast: +12 HP per second for 3 s (36 HP total) to you and every living human ally inside a 4.5-unit ring, with a 15 s cooldown that starts on cast. For those 3 s you move at 45% speed, the staff gems glows teal-green and a glowing ring shows the danger zone, so a healer is easy to punish. It cancels on weapon swap or death. Visuals: sculpted staff model with a glowing gem and halo ring, ground heal ring with pulsing cast arc, floating green plus particles that fly to healed heroes, a soft green glow on every healed hero, +12 floating heal numbers, a "HEALING" state on the HUD (health bar and weapon card turn green), and synthesized warm chime on cast plus soft chime on each tick. Bots use it: below 45% HP, out of a fight (target more than 9 units away), a bot swaps to the staff, backs away and heals itself.
+
+**Realistic humans.** The chibi KayKit adventurers are replaced by the CC0 *Quaternius Universal Base Characters* (male + female, 65 bones, 1024 body textures with normal maps) animated with CC0 *Universal Animation Library 1 + 2* clips (`idle`, `run`, `throw`, `chop`, `shoot`, `spell`, `heal`, `punch`, `block`, `hit`, `death`), with CC0 hair, eyebrows and beard meshes. On top, `src/game/armour.ts` builds the outfit as geometry: a black chest rig with six round metal plates and trim rings, shoulder plates, dark quilted sleeves, leather bracers, a belt with pouches, straps and buckles, dark trousers, tall boots, and a red cape with a gold clasp for the Raider. Three looks: **Warden** (buzz cut + beard, plates), **Raider** (long hair + beard, plates + red cape), **Sentinel** (woman, bun hair, quilted armour). Each hero is tinted per player. Armour and metal parts reflect a small procedural environment map (PMREM), the yard keeps its warm key / cool rim / soft fill lighting, and a subtle vignette now sits over the 3D view. Real numbers: **2.2 MB** of models in total (hero_man 871 KB, hero_woman 900 KB, six hair/brow pieces 52-96 KB, shield 28 KB, repulsor 26 KB), well under the 12 MB cap; the merged 65-bone bodies are meshopt-compressed with 1024 px webp textures + normal maps.
+
+**Speed (phone viewport, 6 realistic fighters, cloud Chromium software GL, so absolute numbers are low; use them as before/after):**
+
+| 390 x 844, 6 fighters in a fight | Round 7 | Round 8 |
+| --- | --- | --- |
+| Frames per second | 15.9 | ~5 (4.7-5.3) |
+| Average frame | 63.0 ms | ~190-210 ms |
+| p95 frame | 83.3 ms | ~250-310 ms |
+| Scene meshes | 907 | ~1110 |
+| Draw calls | 107 | ~210-250 |
+
+The realistic heroes cost real frame time in this software renderer: three times slower than Round 7. What was cut to limit it: environment reflection on metal only (not cloth/leather/quilt), procedural bump maps instead of extra texture fetches, no shadows at all (contact blobs only, unchanged from Round 7), hair at 512 px, armour merged per bone and material (about 15 small meshes per hero), one FX point light. Not done yet: a real distance LOD or per-look merged outfit mesh, which is the next thing to cut if this needs to be faster. On a real phone GPU this is GPU-bound far less than in the test VM, but that has not been measured here.
 
 ## Round 7: easy controls, smoother frames, a real art direction
 
@@ -260,6 +289,6 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 
 ## Notes
 
-- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included. Third-party models are CC0 1.0 only: KayKit Adventurers by Kay Lousberg and Kenney Blaster Kit by Kenney. Fonts are Barlow and Barlow Condensed under the SIL Open Font License 1.1. Details in [docs/ASSETS.md](docs/ASSETS.md).
-- Version 7.0.0. Tests: `npm run test:mp` (26 checks).
+- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included. Third-party models are CC0 1.0 only: Quaternius Universal Base Characters, Universal Animation Library 1 + 2 and Hairstyles by Quaternius; KayKit Adventurers shield by Kay Lousberg; Kenney Blaster Kit by Kenney. Fonts are Barlow and Barlow Condensed under the SIL Open Font License 1.1. Details in [docs/ASSETS.md](docs/ASSETS.md).
+- Version 8.0.0. Tests: `npm run test:mp` (31 checks).
 - Live site: https://marvel-weapons-io.onrender.com/ (Render free plan, `render.yaml`). Health check: https://marvel-weapons-io.onrender.com/health.

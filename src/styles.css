@@ -746,6 +746,16 @@ button {
   color: var(--dim);
 }
 
+/* Soft vignette over the 3D view (under the HUD) so the eye lands on the fighters. */
+.vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    radial-gradient(ellipse 78% 74% at 50% 46%, transparent 58%, rgba(3, 6, 14, 0.38) 88%, rgba(2, 4, 10, 0.62) 100%);
+}
+
 /* ------------------------------------------------------------ Weapon dock */
 
 .dock {
@@ -1257,6 +1267,42 @@ button {
 .screen-flash.death {
   background: rgba(255, 60, 50, 0.34);
   animation: flashFade 0.85s ease-out forwards;
+}
+
+.screen-flash.heal {
+  background: radial-gradient(ellipse at center, transparent 46%, rgba(77, 227, 168, 0.32) 100%);
+  animation: flashFade 0.5s ease-out forwards;
+}
+
+/* Heal channel: the weapon card and HP bar turn teal while the staff works. */
+.weapon-panel.healing {
+  border-color: #4de3a8;
+  box-shadow: 4px 4px 0 #02060f, 0 0 0 2px rgba(77, 227, 168, 0.35), 0 0 22px rgba(77, 227, 168, 0.35);
+}
+
+.cooldown-label.healing {
+  background: #4de3a8;
+  color: #04251c;
+  border-color: #4de3a8;
+}
+
+.health-fill.healing {
+  background: linear-gradient(90deg, #37e6a8, #9dffdd);
+  animation: healPulse 0.8s ease-in-out infinite alternate;
+}
+
+.dock-btn.healing {
+  border-color: #4de3a8;
+  box-shadow: inset 0 -3px 0 #4de3a8, 0 0 14px rgba(77, 227, 168, 0.45);
+}
+
+@keyframes healPulse {
+  from {
+    filter: brightness(1);
+  }
+  to {
+    filter: brightness(1.35);
+  }
 }
 
 @keyframes flashFade {
@@ -1972,16 +2018,26 @@ button {
   right: 8px;
   bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   transform: none;
-  justify-content: space-between;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
   padding: 5px;
 }
 
 .touch .dock-btn {
-  flex: 1 1 0;
-  width: auto;
+  flex: none;
+  width: 100%;
   min-width: 0;
-  height: 60px;
+  height: 52px;
+}
+
+/* With two dock rows the action buttons and the stick ghost sit higher. */
+.touch .mobile-controls {
+  bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+}
+
+.touch .stick-base.ghost {
+  bottom: calc(170px + env(safe-area-inset-bottom, 0px));
 }
 
 .touch .dock-key {
@@ -2291,14 +2347,19 @@ button {
     left: 50%;
     right: auto;
     transform: translateX(-50%);
+    display: flex;
     justify-content: center;
     gap: 3px;
   }
 
   .touch .dock-btn {
     flex: none;
-    width: 64px;
-    height: 52px;
+    width: 54px;
+    height: 50px;
+  }
+
+  .touch .mobile-controls {
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
   .touch .dock-icon svg {
@@ -2336,8 +2397,8 @@ button {
     width: 42%;
   }
 
-  .stick-base.ghost {
-    left: 70px;
+  .touch .stick-base.ghost {
+    left: 68px;
     bottom: calc(82px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -2453,8 +2514,8 @@ button {
   }
 
   .weapon-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
   }
 
   .pick {
@@ -2470,12 +2531,26 @@ button {
   }
 
   .pick-name {
-    font-size: 15px;
+    font-size: 13px;
+    line-height: 1.05;
   }
 
   .pick-desc {
-    font-size: 10.5px;
+    font-size: 9px;
+    line-height: 1.15;
     margin-top: 1px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pick-pad {
+    padding: 4px 5px 5px;
+  }
+
+  .pick-art {
+    height: 26px;
   }
 
   .pick-check {

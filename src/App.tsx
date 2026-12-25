@@ -456,9 +456,11 @@ export default function App() {
         ? `SWAP ${(hud.swapMs / 1000).toFixed(1)}s`
         : hud.charging
           ? `CHARGE ${Math.round(hud.charge * 100)}%`
-          : hud.ready
-            ? 'READY'
-            : `${(cdMs / 1000).toFixed(1)}s`
+          : hud.healingMs > 0
+            ? 'HEALING'
+            : hud.ready
+              ? 'READY'
+              : `${(cdMs / 1000).toFixed(1)}s`
     : 'READY';
   const chargeable = def.id === 'mjolnir' || def.id === 'repulsor';
   const holdLabel = def.id === 'mjolnir' ? 'HOLD: LIGHTNING' : def.id === 'repulsor' ? 'HOLD: BEAM' : '';
@@ -497,6 +499,7 @@ export default function App() {
   return (
     <div className={`app ${touchUI ? 'touch' : ''} ${phase !== 'playing' ? 'in-menu' : ''} ${showHint ? 'hinting' : ''}`}>
       <canvas ref={canvasRef} className="game-canvas" aria-label="Armory Yard multiplayer arena" />
+        <div className="vignette" aria-hidden="true" />
 
       {phase === 'playing' && hud && (
         <>
@@ -520,7 +523,7 @@ export default function App() {
                 </span>
               </div>
 
-              <section className="weapon-panel" style={{ '--accent': def.accent } as CSSProperties}>
+              <section className={`weapon-panel ${hud.healingMs > 0 ? 'healing' : ''}`} style={{ '--accent': def.accent } as CSSProperties}>
                 <div className="wp-top">
                   <div className="weapon-icon">
                     <WeaponIcon id={def.id} />
@@ -528,7 +531,7 @@ export default function App() {
                   <div className="weapon-text">
                     <div className="weapon-name-row">
                       <span className="weapon-name">{def.short}</span>
-                      <span className={`cooldown-label ${hud.ready && hud.alive && !hud.charging ? 'ready' : ''}`}>
+                      <span className={`cooldown-label ${hud.healingMs > 0 ? 'healing' : ''} ${hud.ready && hud.alive && !hud.charging && hud.healingMs <= 0 ? 'ready' : ''}`}>
                         {cooldownLabel}
                       </span>
                     </div>
@@ -536,9 +539,9 @@ export default function App() {
                   </div>
                 </div>
                 <div className="health-row">
-                  <span className="health-label">{hud.protected ? 'SHIELD' : hud.blocking ? 'GUARD' : 'HP'}</span>
+                  <span className="health-label">{hud.protected ? 'SHIELD' : hud.blocking ? 'GUARD' : hud.healingMs > 0 ? 'HEAL' : 'HP'}</span>
                   <div className="health-track">
-                    <div className={`health-fill ${hpClass}`} style={{ width: `${hpPct}%` }} />
+                    <div className={`health-fill ${hpClass} ${hud.healingMs > 0 ? 'healing' : ''}`} style={{ width: `${hpPct}%` }} />
                   </div>
                   <span className="health-value">
                     {Math.max(0, Math.round(hud.hp))}
@@ -725,7 +728,7 @@ export default function App() {
                 <button
                   key={w.id}
                   type="button"
-                  className={`dock-btn ${active ? 'active' : ''} ${wCd > 150 ? 'cooling' : ''}`}
+                  className={`dock-btn ${active ? 'active' : ''} ${wCd > 150 ? 'cooling' : ''} ${active && hud.healingMs > 0 ? 'healing' : ''}`}
                   style={{ '--accent': w.accent } as CSSProperties}
                   onClick={(e) => {
                     selectWeapon(w.id);
