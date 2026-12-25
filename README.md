@@ -2,7 +2,7 @@
 
 A real-time multiplayer .io weapons arena in the browser. One big open arena, six legendary weapons in your pocket, AI bots that fill the yard so you always have someone to fight, and glowing lightning pickups that speed up your next move. Open a link, type a name, and fight friends on phone or desktop.
 
-Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Every 3D model is built from simple shapes and every sound is synthesized with the Web Audio API. There are no image, model or audio files.
+Built with Vite, React, TypeScript, Three.js and a Node WebSocket server. Fighters and two weapons are real rigged 3D models from free CC0 packs; the rest of the weapons, the whole arena and every texture are generated in code, and every sound is synthesized with the Web Audio API. See [docs/ASSETS.md](docs/ASSETS.md) for sources and licences.
 
 ## Play now
 
@@ -20,9 +20,9 @@ To host your own copy, click the button above, sign in with GitHub, and apply th
 | --- | --- |
 | ![Join screen with weapon art cards](docs/screenshots/entry-desktop.png) | ![Phone join screen](docs/screenshots/entry-phone.png) |
 
-| Phone: open arena | Phone: fight with Mjolnir |
+| Phone: open arena | Phone: ring barrage in a fight |
 | --- | --- |
-| ![Phone HUD: health, minimap, ranks and six-weapon dock](docs/screenshots/arena-phone.png) | ![Phone combat: hammer throw and cooldown timer](docs/screenshots/arena-phone-fight.png) |
+| ![Phone arena with a rigged hero and orbiting golden rings](docs/screenshots/arena-phone.png) | ![Phone fight: rings flying at a rival bot](docs/screenshots/arena-phone-fight.png) |
 
 | Open arena (desktop) | Landscape phone |
 | --- | --- |
@@ -178,7 +178,8 @@ src/
     Icons.tsx           Inline SVG weapon icons, preview art and UI icons
   game/
     MultiplayerGame.ts  WebSocket client, prediction, camera, pickups, input, weapon FX
-    props.ts            Fighter (per-player colours, cape, armour), weapon and prop models
+    assets.ts           Lazy loader for the CC0 GLB pack, HeroRig (AnimationMixer, tints, bone mounts)
+    props.ts            Procedural fallback fighter, sculpted weapon models, prop models
     textures.ts         Procedural canvas textures: stone, grime, metal, wood, banners, shadows
     yard.ts             Open arena scene: zones, landmarks, decor, obstacles, lights, fog, sky
     fx.ts               Particle pools, glow sprite and beam helpers
@@ -187,6 +188,9 @@ src/
   styles.css            Full-screen game UI styles
 tests/
   multiplayer.test.mjs  End-to-end WebSocket tests (npm run test:mp)
+public/models/          Shipped CC0 GLB models (see docs/ASSETS.md), built by scripts/build-assets.mjs
+scripts/build-assets.mjs  Prunes, resizes and meshopt-compresses the CC0 source models
+docs/ASSETS.md          Model sources, authors and licences (all CC0 1.0)
 docs/screenshots/       README screenshots
 Dockerfile              Multi-stage production image
 render.yaml             Render Blueprint (free plan, Singapore region)
@@ -200,8 +204,18 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 - **Bots on the server.** Each room keeps its fighter count near six. Bots pick a target, steer toward their weapon's preferred range with strafing and obstacle detours, respect line of sight, fire with an aim spread and a reaction delay, swap weapons through the same swap-delay path as humans, and respawn after 3 seconds.
 - **Shared world and balance.** `shared/balance.json` is imported by the server, the client, the minimap and the tests, so the arena walls, damage numbers, ranges, cooldowns, bot handicaps and pickup values cannot drift apart.
 - **Weapon identity.** Each attack is resolved on the server with a weapon id. Damage events carry the attacker and weapon, and the killing blow assigns the kill and the 100-point bonus to that weapon.
-- **Rendering.** Three.js renders the arena, fighters, weapons, pickups, particles and beams with fog and no shadow maps. Materials use small procedural canvas textures plus soft contact-shadow planes, and glow is drawn with additive sprites. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.
+- **Rendering.** Three.js renders the arena, rigged heroes, weapons, pickups, particles and beams with fog and no shadow maps. Fighters are skinned CC0 models animated with `AnimationMixer` (crossfade idle / run / block, one-shot attack, hit and death), with a colour tint and a ground ring per player. Weapons sit on hand-bone mounts. Materials use small procedural canvas textures plus soft contact-shadow planes, and glow is drawn with additive sprites. The UI is plain React DOM on top, with an SVG minimap and a canvas overlay only for floating name tags and popups.
+- **Real models, with fallback.** The entry screen loads about 2.1 MB of compressed models (meshopt) lazily with a progress bar. If a file fails to load, the game logs a warning and uses the procedural fighter or weapon instead, so play never blocks.
 - **Hit feel.** Hits spark, flash the victim, show floating damage numbers (red when you are hit), push the target back and shake the camera a little on heavy blows. Kills show a score popup, a kill sound and named streaks (Double Kill, Triple Threat, Rampage, Unstoppable, Legendary). A respawn shows a short READY popup with the spawn shield, and the death card names your killer and shows a quick tip.
+
+## Round 6: real 3D models
+
+- **Fighters** are five rigged humans from the CC0 *KayKit Character Pack: Adventurers* (Knight, Barbarian, Mage, Rogue, Rogue Hooded): idle, run, block, throw, cast, punch, hit and death animations, crossfaded with `AnimationMixer`. Each player gets a body, colour tint and ground ring so six fighters still read apart.
+- **Weapons**: Captain's Shield is the CC0 KayKit round shield; the Repulsor is the CC0 Kenney Blaster Kit "blaster-k" arm cannon; the Mjolnir war hammer, Infinity Gauntlet (faceted stones in gold bezels), Sling Ring (engraved rune torus) and Ten Rings (metal torus rings) are rebuilt in code with real geometry and metal textures. Everything mounts on the hero's hand bones and switches weapon cleanly.
+- **Payload**: 7 GLB files, about 2.1 MB in total after `gltf-transform` (12 clips kept per hero, textures resized to 256 px, meshopt compression). Loaded lazily with a progress bar on the entry screen.
+- **Fallback**: a blocked or missing model logs a warning and swaps that part back to the round 5 procedural mesh. Tested with all model requests blocked.
+- **Combat unchanged**: same damage, ranges, cooldowns, hitboxes and bot logic as round 5. Projectiles and effects (thrown hammer, shield, ring barrage, palm blasts, unibeam, snap, portal) stay procedural and match the new model quality.
+- **Assets and licences**: [docs/ASSETS.md](docs/ASSETS.md); the build script is `scripts/build-assets.mjs` (`npm run assets -- <source-dir> public/models`).
 
 ## Round 5: look and feel
 
@@ -213,5 +227,6 @@ render.yaml             Render Blueprint (free plan, Singapore region)
 
 ## Notes
 
-- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included.
+- Fan-made project. No copyrighted art, models, audio files, logos or paid services are included. Third-party models are CC0 1.0 only: KayKit Adventurers by Kay Lousberg and Kenney Blaster Kit by Kenney (details in [docs/ASSETS.md](docs/ASSETS.md)).
+- Version 6.0.0. Tests: `npm run test:mp` (26 checks).
 - Live site: https://marvel-weapons-io.onrender.com/ (Render free plan, `render.yaml`). Health check: https://marvel-weapons-io.onrender.com/health.

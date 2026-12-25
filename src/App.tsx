@@ -10,6 +10,7 @@ import { EntryScreen, roomLabel } from './components/EntryScreen';
 import { CheckIcon, ChevronIcon, CopyIcon, HelpIcon, SoundIcon, TrophyIcon, WeaponIcon } from './components/Icons';
 import { Minimap } from './components/Minimap';
 import { ArenaClient } from './game/MultiplayerGame';
+import { assetProgress, ensureAssets, subscribeAssets, type AssetProgress, type GameAssets } from './game/assets';
 import {
   WEAPONS,
   WEAPON_BY_ID,
@@ -148,6 +149,8 @@ export default function App() {
   const flashTimer = useRef<number | null>(null);
   const toastTimer = useRef<number | null>(null);
   const copiedTimer = useRef<number | null>(null);
+  const assetsRef = useRef<GameAssets | null>(null);
+  const [assetState, setAssetState] = useState<AssetProgress>(assetProgress);
 
   const [phase, setPhase] = useState<'menu' | 'joining' | 'playing'>('menu');
   const [hud, setHud] = useState<ArenaHud | null>(null);
@@ -195,6 +198,19 @@ export default function App() {
   useEffect(() => {
     if (hud?.alive) setLastDeathBy(null);
   }, [hud?.alive]);
+
+  // Lazy-load the CC0 fighters and weapons while the entry screen is open.
+  useEffect(() => {
+    const unsub = subscribeAssets(setAssetState);
+    let alive = true;
+    void ensureAssets().then((a) => {
+      if (alive) assetsRef.current = a;
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
 
   const showToast = useCallback((text: string): void => {
     if (!mountedRef.current) return;
@@ -309,6 +325,7 @@ export default function App() {
 
       clientRef.current = client;
       client.setMuted(mutedRef.current);
+      client.setAssets(assetsRef.current ?? (await ensureAssets()));
       (window as unknown as { __armoryGame?: ArenaClient }).__armoryGame = client;
 
       try {
@@ -771,6 +788,7 @@ export default function App() {
           initialWeapon={savedWeapon}
           room={room}
           joining={phase === 'joining'}
+          load={assetState}
           error={joinError}
           copied={copied}
           muted={muted}

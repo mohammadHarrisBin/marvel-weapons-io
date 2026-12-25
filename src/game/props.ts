@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { makeGlowSprite } from './fx';
-import { ironTexture, metalTexture, shadowTexture, stoneTexture } from './textures';
+import { ironTexture, metalTexture, runeRingTexture, shadowTexture, stoneTexture, woodTexture } from './textures';
+import { HeroRig, cloneProp, type LoadedHero } from './assets';
 
 function std(color: THREE.ColorRepresentation, roughness = 0.6, metalness = 0.2, extra: Partial<THREE.MeshStandardMaterialParameters> = {}): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
@@ -346,7 +347,121 @@ export function createPlayerModel(palette: PlayerPalette = PLAYER_PALETTES[0]): 
   };
 }
 
+// ---------------------------------------------------------------- Hero wrapper
+
+/**
+ * Wrap a skinned KayKit hero in the PlayerModel shape. Weapon mounts live on the
+ * hand and forearm bones of the rig; all body fields are dummies because the
+ * AnimationMixer drives the pose instead of the procedural limb code.
+ */
+export function createHeroPlayer(palette: PlayerPalette, hero: LoadedHero): { model: PlayerModel; rig: HeroRig } {
+  const rig = new HeroRig(hero, palette);
+  const root = new THREE.Group();
+  root.add(rig.group);
+
+  const dummy = (): THREE.Group => new THREE.Group();
+  const chestMat = new THREE.MeshStandardMaterial({
+    color: '#a9813a',
+    emissive: '#ffb347',
+    emissiveIntensity: 0.35,
+    roughness: 0.3,
+    metalness: 0.7,
+  });
+  const chestCore = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 18), chestMat);
+  chestCore.visible = false;
+  const chestGlow = makeGlowSprite('#ffb347', 0.75, 0.0);
+  chestGlow.position.set(0, 1.28, 0.3);
+  root.add(chestGlow);
+
+  const palmGlowR = makeGlowSprite(palette.accent, 0.5, 0.0);
+  palmGlowR.position.set(0, 0.06, 0.06);
+  rig.handR.add(palmGlowR);
+  const palmGlowL = makeGlowSprite(palette.accent, 0.5, 0.0);
+  palmGlowL.position.set(0, 0.06, 0.06);
+  rig.handL.add(palmGlowL);
+
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: palette.accent,
+    emissive: palette.accent,
+    emissiveIntensity: 0.35,
+    roughness: 0.3,
+    metalness: 0.55,
+  });
+
+  const model: PlayerModel = {
+    root,
+    body: dummy(),
+    torso: dummy(),
+    head: dummy(),
+    armL: dummy(),
+    armR: dummy(),
+    foreL: rig.foreL,
+    foreR: rig.foreR,
+    handL: rig.handL,
+    handR: rig.handR,
+    legL: dummy(),
+    legR: dummy(),
+    capeL: new THREE.Mesh(),
+    capeR: new THREE.Mesh(),
+    capeTrimL: new THREE.Mesh(),
+    capeTrimR: new THREE.Mesh(),
+    palmGlowL,
+    palmGlowR,
+    chestCore,
+    chestMat,
+    chestGlow,
+    accentMat,
+  };
+  return { model, rig };
+}
+
 // ---------------------------------------------------------------- Weapons
+
+function chamferRect(w: number, h: number, c: number): THREE.Shape {
+  const x = w / 2;
+  const y = h / 2;
+  const s = new THREE.Shape();
+  s.moveTo(-x + c, -y);
+  s.lineTo(x - c, -y);
+  s.lineTo(x, -y + c);
+  s.lineTo(x, y - c);
+  s.lineTo(x - c, y);
+  s.lineTo(-x + c, y);
+  s.lineTo(-x, y - c);
+  s.lineTo(-x, -y + c);
+  s.closePath();
+  return s;
+}
+
+function roundedRect(w: number, h: number, r: number): THREE.Shape {
+  const x = w / 2;
+  const y = h / 2;
+  const s = new THREE.Shape();
+  s.moveTo(-x + r, -y);
+  s.lineTo(x - r, -y);
+  s.quadraticCurveTo(x, -y, x, -y + r);
+  s.lineTo(x, y - r);
+  s.quadraticCurveTo(x, y, x - r, y);
+  s.lineTo(-x + r, y);
+  s.quadraticCurveTo(-x, y, -x, y - r);
+  s.lineTo(-x, -y + r);
+  s.quadraticCurveTo(-x, -y, -x + r, -y);
+  s.closePath();
+  return s;
+}
+
+function beveledBox(w: number, h: number, d: number, bevel = 0.03, material?: THREE.Material): THREE.Mesh {
+  const geo = new THREE.ExtrudeGeometry(chamferRect(w, h, Math.min(w, h) * 0.22), {
+    depth: Math.max(0.005, d - bevel * 2),
+    bevelEnabled: true,
+    bevelSize: bevel,
+    bevelThickness: bevel,
+    bevelSegments: 2,
+    curveSegments: 2,
+  });
+  geo.translate(0, 0, -(d - bevel * 2) / 2);
+  return new THREE.Mesh(geo, material);
+}
 
 export interface MjolnirModel {
   group: THREE.Group;
@@ -356,13 +471,18 @@ export interface MjolnirModel {
   runeMat: THREE.MeshStandardMaterial;
 }
 
-/** Storm hammer: leather-wrapped haft, gold collar and a rune-lit beveled head. Head toward local -Y. */
+/**
+ * Storm hammer: lathe-turned haft with a leather wrap and turned pommel, gold
+ * collars, and a chamfered steel head with round end caps, gold rings and
+ * glowing rune plates. Head toward local -Y, grip near the origin.
+ */
 export function createMjolnir(): MjolnirModel {
   const group = new THREE.Group();
-  const steel = std('#b9c4d6', 0.24, 0.95, { map: metalTexture('#b9c4d6') });
-  const darkSteel = std('#4a5470', 0.38, 0.9, { map: ironTexture() });
-  const gold = std('#dcae55', 0.26, 0.92, { map: metalTexture('#d3a14a') });
-  const leather = std('#4a2f1c', 0.88, 0.04);
+  const steel = std('#b9c4d6', 0.26, 0.92, { map: metalTexture('#b9c4d6') });
+  const brightSteel = std('#dbe4f2', 0.2, 0.95, { map: metalTexture('#dfe7f5') });
+  const darkSteel = std('#48526e', 0.36, 0.88, { map: ironTexture() });
+  const gold = std('#dcae55', 0.24, 0.95, { map: metalTexture('#d3a14a') });
+  const leather = std('#4a2f1c', 0.86, 0.04, { map: woodTexture(9) });
   const runeMat = new THREE.MeshStandardMaterial({
     color: '#bff1ff',
     emissive: '#63d8ff',
@@ -370,67 +490,109 @@ export function createMjolnir(): MjolnirModel {
     roughness: 0.3,
     metalness: 0.2,
   });
+  const runeTex = runeRingTexture('#8fe6ff');
 
-  const handle = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.066, 0.8, 10), leather));
-  handle.position.y = -0.22;
-  group.add(handle);
-  for (const y of [0.05, -0.1, -0.27, -0.44]) {
-    const wrap = cast(new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.02, 6, 12), darkSteel));
+  // Haft: one lathe profile gives a flared pommel, slim grip and flared collar.
+  const profile: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, 0.32),
+    new THREE.Vector2(0.082, 0.3),
+    new THREE.Vector2(0.09, 0.24),
+    new THREE.Vector2(0.062, 0.18),
+    new THREE.Vector2(0.056, 0.1),
+    new THREE.Vector2(0.06, -0.02),
+    new THREE.Vector2(0.054, -0.28),
+    new THREE.Vector2(0.062, -0.44),
+    new THREE.Vector2(0.088, -0.52),
+    new THREE.Vector2(0.094, -0.57),
+    new THREE.Vector2(0.07, -0.6),
+  ];
+  const haft = cast(new THREE.Mesh(new THREE.LatheGeometry(profile, 16), leather));
+  group.add(haft);
+  // Turned metal bands: pommel cap, grip collars and head socket.
+  const bands: [number, number, THREE.MeshStandardMaterial][] = [
+    [0.29, 0.084, gold],
+    [0.17, 0.072, darkSteel],
+    [-0.02, 0.072, gold],
+    [-0.26, 0.07, darkSteel],
+    [-0.5, 0.1, gold],
+    [-0.585, 0.102, darkSteel],
+  ];
+  for (const [y, r, mat] of bands) {
+    const band = cast(new THREE.Mesh(new THREE.TorusGeometry(r, 0.02, 8, 20), mat));
+    band.rotation.x = Math.PI / 2;
+    band.position.y = y;
+    group.add(band);
+  }
+  // Grip wrap rings.
+  for (let i = 0; i < 6; i++) {
+    const y = 0.11 - i * 0.07;
+    const wrap = cast(new THREE.Mesh(new THREE.TorusGeometry(0.061, 0.015, 6, 16), leather));
     wrap.rotation.x = Math.PI / 2;
     wrap.position.y = y;
     group.add(wrap);
   }
-  const pommel = cast(new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), gold));
-  pommel.position.y = 0.19;
-  group.add(pommel);
-  const pommelLoop = cast(new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.02, 6, 14), gold));
-  pommelLoop.position.y = 0.29;
+  const pommelLoop = cast(new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.018, 8, 18), gold));
+  pommelLoop.position.set(0, 0.36, 0);
   group.add(pommelLoop);
-  // Leather wrist strap
-  const strap = cast(new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.028, 6, 14), leather));
-  strap.position.set(0.05, 0.17, 0.02);
-  strap.rotation.z = 0.5;
+  // Leather wrist strap hanging from the pommel.
+  const strap = cast(new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.018, 6, 16, Math.PI * 1.35), leather));
+  strap.position.set(0.07, 0.26, 0.03);
+  strap.rotation.set(0.3, 0.2, -0.9);
   group.add(strap);
-  const guard = cast(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.2), gold));
-  guard.position.y = -0.5;
-  group.add(guard);
 
+  // Head: chamfered extruded block, end caps and gold rings.
   const head = new THREE.Group();
-  head.position.y = -0.68;
+  head.position.y = -0.74;
   group.add(head);
-  const block = cast(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.36, 0.38), steel));
+  const block = cast(beveledBox(0.56, 0.4, 0.4, 0.055, steel));
   head.add(block);
+  const facePlate = cast(beveledBox(0.44, 0.3, 0.44, 0.035, brightSteel));
+  head.add(facePlate);
+  const runeMap = new THREE.MeshBasicMaterial({
+    map: runeTex,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
   for (const side of [-1, 1]) {
-    const cap = cast(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.44), darkSteel));
-    cap.position.x = side * 0.29;
+    const cap = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.215, 0.12, 20), darkSteel));
+    cap.rotation.z = Math.PI / 2;
+    cap.position.x = side * 0.35;
     head.add(cap);
-    const band = cast(new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.38, 0.42), gold));
-    band.position.x = side * 0.21;
-    head.add(band);
-    const capStud = cast(new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.1, 0.1), gold));
-    capStud.position.set(side * 0.29, 0.0, 0.23);
-    head.add(capStud);
+    const capFace = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.045, 20), brightSteel));
+    capFace.rotation.z = Math.PI / 2;
+    capFace.position.x = side * 0.415;
+    head.add(capFace);
+    for (const ringX of [0.27, 0.4]) {
+      const ring = cast(new THREE.Mesh(new THREE.TorusGeometry(0.205, 0.022, 8, 24), gold));
+      ring.rotation.y = Math.PI / 2;
+      ring.position.x = side * ringX;
+      head.add(ring);
+    }
+    // Emissive rune disc on each end cap.
+    const capRune = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), runeMap);
+    capRune.rotation.y = side * (Math.PI / 2);
+    capRune.position.x = side * 0.441;
+    head.add(capRune);
   }
-  const topPlate = cast(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.07, 0.42), darkSteel));
-  topPlate.position.y = 0.2;
-  head.add(topPlate);
-  const bottomPlate = cast(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.07, 0.42), darkSteel));
-  bottomPlate.position.y = -0.2;
-  head.add(bottomPlate);
-  // Rune strips on both faces and the bevelled sides
+  // Rune plates and inlay bars on the front and back faces.
   for (const side of [-1, 1]) {
-    const rune = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.06, 0.02), runeMat);
-    rune.position.set(0, 0.03, side * 0.2);
+    const rune = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.3), runeMap);
+    rune.position.set(0, 0, side * 0.215);
+    if (side < 0) rune.rotation.y = Math.PI;
     head.add(rune);
-    const rune2 = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.24, 0.02), runeMat);
-    rune2.position.set(0, 0.0, side * 0.198);
-    head.add(rune2);
-    const rune3 = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.06, 0.3), runeMat);
-    rune3.position.set(side * 0.355, 0.03, 0);
-    head.add(rune3);
+    for (const yy of [0.145, -0.145]) {
+      const inlay = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.035, 0.02), runeMat);
+      inlay.position.set(0, yy, side * 0.213);
+      head.add(inlay);
+    }
   }
+  // Top stud so the head reads as forged, not cast.
+  const stud = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.095, 0.07, 12), gold));
+  stud.position.y = 0.225;
+  head.add(stud);
   const glow = makeGlowSprite('#62d7ff', 1.6, 0.55);
-  glow.position.y = 0;
   head.add(glow);
   return { group, head, glow, glowMat: glow.material as THREE.SpriteMaterial, runeMat };
 }
@@ -440,29 +602,42 @@ export interface ShieldModel {
   rimMat: THREE.MeshStandardMaterial;
 }
 
-/** Round ricochet shield with rings, rivets and a raised star emblem. Face toward local +Z. */
-export function createShield(): ShieldModel {
+/**
+ * Round ricochet shield. Uses the CC0 KayKit round shield when loaded (its red
+ * and white heraldry already suits Captain's Shield), else a procedural disc.
+ * Face toward local +Z.
+ */
+export function createShield(asset?: THREE.Group | null): ShieldModel {
   const group = new THREE.Group();
+  const rimMat = std('#d5dce8', 0.22, 0.95, { map: metalTexture('#c9d2e0') });
+  if (asset) {
+    const model = cloneProp(asset);
+    model.scale.setScalar(1.2);
+    model.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) mesh.material = (mesh.material as THREE.Material).clone();
+    });
+    group.add(model);
+    // Soft rim glow so the shield still reads at phone size.
+    const glow = makeGlowSprite('#8fc7ff', 1.4, 0.16);
+    glow.position.z = -0.02;
+    group.add(glow);
+    return { group, rimMat };
+  }
   const crimson = std('#b3222f', 0.34, 0.62);
   const ivory = std('#efe8d8', 0.42, 0.42);
-  const blue = std('#1e47a6', 0.32, 0.66);
-  const rimMat = std('#d5dce8', 0.22, 0.95, { map: metalTexture('#c9d2e0') });
   const gold = std('#e2b45c', 0.28, 0.9, { map: metalTexture('#d3a14a') });
-
-  const addDisc = (radius: number, thickness: number, z: number, material: THREE.Material, segs = 40): THREE.Mesh => {
-    const m = cast(new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, thickness, segs), material));
+  const addDisc = (radius: number, depth: number, z: number, material: THREE.Material, segs = 40): THREE.Mesh => {
+    const m = cast(new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, depth, segs), material));
     m.rotation.x = Math.PI / 2;
     m.position.z = z;
     group.add(m);
     return m;
   };
-
   addDisc(0.69, 0.075, 0.0, crimson);
   addDisc(0.575, 0.03, 0.048, ivory);
-  addDisc(0.455, 0.03, 0.064, blue);
+  addDisc(0.455, 0.03, 0.064, crimson);
   addDisc(0.36, 0.02, 0.082, gold);
-
-  // Five-point star emblem
   const shape = new THREE.Shape();
   for (let i = 0; i < 10; i++) {
     const a = -Math.PI / 2 + (i * Math.PI) / 5;
@@ -473,23 +648,20 @@ export function createShield(): ShieldModel {
     else shape.lineTo(x, y);
   }
   shape.closePath();
-  const starGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.035, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.012, bevelSegments: 1 });
   const starMat = std('#f4efe1', 0.38, 0.5);
+  const starGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.035, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.012, bevelSegments: 1 });
   const star = cast(new THREE.Mesh(starGeo, starMat));
   star.position.z = 0.09;
   group.add(star);
-
   const rim = cast(new THREE.Mesh(new THREE.TorusGeometry(0.69, 0.048, 10, 44), rimMat));
   rim.position.z = 0.012;
   group.add(rim);
-  // Rivets around the rim
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.026, 6, 5), gold);
     rivet.position.set(Math.cos(a) * 0.6, Math.sin(a) * 0.6, 0.075);
     group.add(rivet);
   }
-  // Back strap (visible when blocking)
   const strap = cast(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.64, 0.05), std('#3a2a20', 0.85, 0.05)));
   strap.position.z = -0.06;
   group.add(strap);
@@ -502,7 +674,11 @@ export interface GauntletModel {
   goldMat: THREE.MeshStandardMaterial;
 }
 
-/** Oversized golden gauntlet with six glowing stones. Attach to the right forearm group. */
+/**
+ * Sculpted golden gauntlet: lathe-turned flared cuff, layered chamfered plates,
+ * articulated fingers and six faceted stones in gold bezels. Attach to the right
+ * forearm group (y is along the arm, -Y toward the fingers).
+ */
 export function createGauntlet(): GauntletModel {
   const group = new THREE.Group();
   const goldMat = std('#d3a14a', 0.26, 0.95, { map: metalTexture('#d3a14a') });
@@ -510,64 +686,108 @@ export function createGauntlet(): GauntletModel {
   const darkGold = std('#8a6426', 0.4, 0.9, { map: ironTexture() });
   const gemMats: THREE.MeshStandardMaterial[] = [];
   const gemColors = ['#a45bff', '#3f7bff', '#ff3d3d', '#ff9a2e', '#39e07a', '#ffe14a'];
-  const gemPositions: [number, number, number, number][] = [
-    [0, -0.12, 0.18, 0.07],
-    [-0.11, -0.23, 0.16, 0.058],
-    [0.11, -0.23, 0.16, 0.058],
-    [0, -0.34, 0.175, 0.058],
-    [-0.12, -0.49, 0.2, 0.058],
-    [0.12, -0.49, 0.2, 0.058],
+  const gemSpots: [number, number, number, number][] = [
+    [0, -0.13, 0.2, 0.072],
+    [-0.115, -0.25, 0.175, 0.058],
+    [0.115, -0.25, 0.175, 0.058],
+    [0, -0.36, 0.19, 0.06],
+    [-0.115, -0.49, 0.215, 0.056],
+    [0.115, -0.49, 0.215, 0.056],
   ];
 
-  // Forearm cuff with layered plates
-  const cuff = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.21, 0.46, 12), goldMat));
-  cuff.position.y = -0.2;
+  // Flared cuff (lathe profile, open at the elbow).
+  const cuffPts: THREE.Vector2[] = [
+    new THREE.Vector2(0.19, 0.06),
+    new THREE.Vector2(0.215, 0.01),
+    new THREE.Vector2(0.195, -0.08),
+    new THREE.Vector2(0.175, -0.18),
+    new THREE.Vector2(0.16, -0.3),
+    new THREE.Vector2(0.17, -0.37),
+    new THREE.Vector2(0.15, -0.4),
+  ];
+  const cuff = cast(new THREE.Mesh(new THREE.LatheGeometry(cuffPts, 20), goldMat));
   group.add(cuff);
-  for (const y of [0, -0.17, -0.39]) {
-    const ring = cast(new THREE.Mesh(new THREE.TorusGeometry(y === -0.39 ? 0.21 : 0.185, 0.03, 8, 18), y === -0.17 ? goldBright : darkGold));
+  const cuffBands: [number, number, THREE.MeshStandardMaterial][] = [
+    [0.05, 0.2, goldBright],
+    [-0.16, 0.188, darkGold],
+    [-0.38, 0.18, goldBright],
+  ];
+  for (const [y, r, mat] of cuffBands) {
+    const ring = cast(new THREE.Mesh(new THREE.TorusGeometry(r, 0.026, 8, 22), mat));
     ring.rotation.x = Math.PI / 2;
     ring.position.y = y;
     group.add(ring);
   }
+  // Side fins and a raised top plate.
   for (const side of [-1, 1]) {
-    const plate = cast(new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.34, 0.22), goldBright));
-    plate.position.set(side * 0.17, -0.2, 0.03);
-    plate.rotation.z = side * 0.12;
-    group.add(plate);
+    const fin = cast(beveledBox(0.19, 0.3, 0.06, 0.018, goldBright));
+    fin.position.set(side * 0.185, -0.2, 0);
+    fin.rotation.y = Math.PI / 2;
+    fin.rotation.z = side * -0.06;
+    group.add(fin);
+    const finStud = cast(new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), darkGold));
+    finStud.position.set(side * 0.215, -0.11, 0);
+    group.add(finStud);
   }
-  // Fist, knuckle guard and fingers
-  const fist = cast(new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.31, 0.36), goldBright));
-  fist.position.set(0, -0.5, 0.02);
+  const topPlate = cast(beveledBox(0.21, 0.34, 0.07, 0.022, goldBright));
+  topPlate.position.set(0, -0.22, 0.16);
+  topPlate.rotation.x = -0.06;
+  group.add(topPlate);
+
+  // Rounded fist block with knuckle guard and four articulated fingers.
+  const fistGeo = new THREE.ExtrudeGeometry(roundedRect(0.32, 0.27, 0.08), {
+    depth: 0.26,
+    bevelEnabled: true,
+    bevelSize: 0.045,
+    bevelThickness: 0.045,
+    bevelSegments: 3,
+    curveSegments: 6,
+  });
+  const fist = cast(new THREE.Mesh(fistGeo, goldBright));
+  fist.position.set(0, -0.54, -0.12);
   group.add(fist);
-  const knuckleGuard = cast(new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.1, 0.38), goldMat));
-  knuckleGuard.position.set(0, -0.36, 0.03);
+  const knuckleGuard = cast(beveledBox(0.34, 0.075, 0.34, 0.022, goldMat));
+  knuckleGuard.position.set(0, -0.43, 0.01);
   group.add(knuckleGuard);
   for (let i = 0; i < 4; i++) {
-    const knuckle = cast(new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.13, 0.1), goldBright));
-    knuckle.position.set(-0.13 + i * 0.087, -0.58, 0.21);
-    group.add(knuckle);
+    const x = -0.125 + i * 0.083;
+    const seg1 = cast(new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.075, 4, 10), goldBright));
+    seg1.position.set(x, -0.615, 0.17);
+    seg1.rotation.x = 0.35;
+    group.add(seg1);
+    const seg2 = cast(new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.055, 4, 10), goldMat));
+    seg2.position.set(x, -0.67, 0.115);
+    seg2.rotation.x = -0.7;
+    group.add(seg2);
   }
-  const thumb = cast(new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.21), goldMat));
-  thumb.position.set(0.21, -0.43, 0.08);
-  thumb.rotation.z = -0.25;
+  const thumb = cast(new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.09, 4, 10), goldMat));
+  thumb.position.set(0.185, -0.52, 0.1);
+  thumb.rotation.set(0.2, 0, -0.8);
   group.add(thumb);
 
-  // Six infinity stones with bezels and a soft glow
-  gemPositions.forEach(([x, y, z, r], i) => {
+  // Six faceted infinity stones with gold bezels.
+  gemSpots.forEach(([x, y, z, r], i) => {
     const mat = new THREE.MeshStandardMaterial({
       color: gemColors[i],
       emissive: gemColors[i],
       emissiveIntensity: 2.1,
       roughness: 0.12,
       metalness: 0.15,
+      flatShading: true,
     });
     gemMats.push(mat);
-    const gem = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat);
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(r, 0), mat);
     gem.position.set(x, y, z);
+    gem.scale.set(1, 1, 0.72);
+    gem.rotation.z = Math.PI / 4;
     group.add(gem);
-    const bezel = cast(new THREE.Mesh(new THREE.TorusGeometry(r + 0.02, 0.018, 6, 14), darkGold));
-    bezel.position.set(x, y, z + 0.006);
+    const bezel = cast(new THREE.Mesh(new THREE.TorusGeometry(r * 1.08, 0.02, 8, 18), darkGold));
+    bezel.position.set(x, y, z - 0.008);
     group.add(bezel);
+    const collet = cast(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.9, r * 1.25, 0.05, 10), goldMat));
+    collet.rotation.x = Math.PI / 2;
+    collet.position.set(x, y, z - 0.035);
+    group.add(collet);
   });
   return { group, gemMats, goldMat };
 }
@@ -580,11 +800,14 @@ export interface RepulsorModel {
   stripMat: THREE.MeshStandardMaterial;
 }
 
-/** Red and gold forearm cannon with a glowing palm emitter. */
-export function createRepulsor(): RepulsorModel {
+/**
+ * Repulsor arm cannon. Uses the CC0 Kenney "blaster-k" model (violet and gold
+ * sci-fi blaster) mounted on the forearm, with a cyan emitter ring and glow.
+ * Falls back to the procedural red/gold cannon if the model is missing.
+ * Muzzle faces local -Y (toward the hand).
+ */
+export function createRepulsor(asset?: THREE.Group | null): RepulsorModel {
   const group = new THREE.Group();
-  const red = std('#b32733', 0.32, 0.7, { map: metalTexture('#b32733') });
-  const darkRed = std('#74161f', 0.42, 0.65);
   const gold = std('#e4ad4a', 0.26, 0.92, { map: metalTexture('#d3a14a') });
   const palmMat = new THREE.MeshBasicMaterial({ color: '#e6fbff', toneMapped: false });
   const stripMat = new THREE.MeshStandardMaterial({
@@ -595,6 +818,41 @@ export function createRepulsor(): RepulsorModel {
     metalness: 0.2,
   });
 
+  if (asset) {
+    const model = cloneProp(asset);
+    model.scale.setScalar(1.42);
+    // Centre the blaster over the forearm cuff, muzzle toward -Y.
+    model.position.set(0, -0.16, 0.02);
+    model.rotation.x = -Math.PI / 2;
+    group.add(model);
+    // Emitter ring and lens at the muzzle.
+    const muzzle = new THREE.Group();
+    muzzle.position.set(0, -0.5, 0.02);
+    group.add(muzzle);
+    const bezel = cast(new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.028, 8, 22), gold));
+    bezel.rotation.x = Math.PI / 2;
+    muzzle.add(bezel);
+    const palm = new THREE.Mesh(new THREE.CircleGeometry(0.082, 24), palmMat);
+    palm.rotation.x = Math.PI / 2;
+    palm.position.y = -0.002;
+    muzzle.add(palm);
+    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 18), stripMat);
+    innerRing.rotation.x = Math.PI / 2;
+    innerRing.position.y = -0.004;
+    muzzle.add(innerRing);
+    const palmGlow = makeGlowSprite('#6fe8ff', 1.1, 0.75);
+    palmGlow.position.set(0, -0.05, 0);
+    muzzle.add(palmGlow);
+    // Energy strip running along the top of the barrel.
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.26, 0.02), stripMat);
+    strip.position.set(0, -0.2, 0.235);
+    group.add(strip);
+    return { group, palm, palmMat, palmGlow, stripMat };
+  }
+
+  // Procedural fallback: red and gold forearm cannon.
+  const red = std('#b32733', 0.32, 0.7, { map: metalTexture('#b32733') });
+  const darkRed = std('#74161f', 0.42, 0.65);
   const cuff = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 0.44, 12), red));
   cuff.position.y = -0.2;
   group.add(cuff);
@@ -614,15 +872,13 @@ export function createRepulsor(): RepulsorModel {
     const fin = cast(new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 0.15), gold));
     fin.position.set(side * 0.17, -0.2, 0.02);
     group.add(fin);
-    const finTip = cast(new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.05), stripMat));
+    const finTip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.05), stripMat);
     finTip.position.set(side * 0.17, -0.2, 0.1);
     group.add(finTip);
   }
   const strip = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.24, 0.02), stripMat);
   strip.position.set(0, -0.2, 0.2);
   group.add(strip);
-
-  // Glove
   const glove = cast(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.23, 0.3), red));
   glove.position.set(0, -0.5, 0.02);
   group.add(glove);
@@ -634,8 +890,6 @@ export function createRepulsor(): RepulsorModel {
     finger.position.set(-0.088 + i * 0.088, -0.58, 0.14);
     group.add(finger);
   }
-
-  // Palm emitter faces local +Y
   const palm = new THREE.Mesh(new THREE.CircleGeometry(0.1, 24), palmMat);
   palm.rotation.x = -Math.PI / 2;
   palm.position.set(0, -0.355, 0.02);
@@ -661,31 +915,57 @@ export interface SlingRingModel {
   sparks: THREE.Group;
 }
 
-/** Golden sling ring with two bands, studs and orbiting spark motes. */
+/**
+ * Sling ring: a solid gold torus with an engraved rune band (luminous canvas
+ * texture), studded bezel and orbiting spark motes.
+ */
 export function createSlingRing(): SlingRingModel {
   const group = new THREE.Group();
   const ringMat = new THREE.MeshStandardMaterial({
     color: '#e9ae52',
+    map: metalTexture('#e2a94e'),
     emissive: '#ff7a1f',
     emissiveIntensity: 2.0,
     roughness: 0.22,
     metalness: 0.9,
   });
-  const ring = cast(new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.038, 10, 28), ringMat));
+  const ring = cast(new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.036, 14, 40), ringMat));
   group.add(ring);
-  const ring2 = cast(new THREE.Mesh(new THREE.TorusGeometry(0.132, 0.02, 8, 24), ringMat));
-  ring2.position.z = 0.03;
-  group.add(ring2);
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2;
-    const stud = cast(new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), std('#ffe2a0', 0.25, 0.9)));
-    stud.position.set(Math.cos(a) * 0.175, Math.sin(a) * 0.175, 0.02);
+  const innerMat = std('#ffe2a0', 0.24, 0.92, { map: metalTexture('#f0c878') });
+  const inner = cast(new THREE.Mesh(new THREE.TorusGeometry(0.136, 0.018, 10, 32), innerMat));
+  inner.position.z = 0.022;
+  group.add(inner);
+  // Engraved rune band spanning the gap between the tori.
+  const runeTex = runeRingTexture('#ffb347');
+  const band = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.34, 0.34),
+    new THREE.MeshBasicMaterial({
+      map: runeTex,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  band.position.z = 0.01;
+  group.add(band);
+  const studMat = std('#ffe2a0', 0.22, 0.92, { map: metalTexture('#f0c878') });
+  const clawMat = std('#c98f37', 0.3, 0.9);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const stud = cast(new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), studMat));
+    stud.position.set(Math.cos(a) * 0.185, Math.sin(a) * 0.185, 0.016);
     group.add(stud);
+    const claw = cast(new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.07, 6), clawMat));
+    claw.position.set(Math.cos(a) * 0.229, Math.sin(a) * 0.229, 0.01);
+    claw.rotation.z = a - Math.PI / 2;
+    group.add(claw);
   }
   const sparks = new THREE.Group();
   const sparkMat = new THREE.MeshBasicMaterial({ color: '#ffe2a0', toneMapped: false });
   for (let i = 0; i < 3; i++) {
-    const s = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), sparkMat);
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), sparkMat);
     sparks.add(s);
   }
   group.add(sparks);

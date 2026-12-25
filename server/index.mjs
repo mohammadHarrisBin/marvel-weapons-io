@@ -23,6 +23,7 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2',
+  '.glb': 'model/gltf-binary',
 };
 
 function sendJson(res, code, body) {

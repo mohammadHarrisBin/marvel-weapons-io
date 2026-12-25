@@ -1,12 +1,14 @@
 import { useState, type CSSProperties, type FormEvent } from 'react';
 import { CheckIcon, ChevronIcon, CopyIcon, SoundIcon, WeaponArt } from './Icons';
 import { WEAPONS, type WeaponId } from '../game/types';
+import type { AssetProgress } from '../game/assets';
 
 interface EntryScreenProps {
   initialName: string;
   initialWeapon: WeaponId;
   room: string;
   joining: boolean;
+  load: AssetProgress;
   error: string;
   copied: boolean;
   muted: boolean;
@@ -28,6 +30,7 @@ export function EntryScreen({
   initialWeapon,
   room,
   joining,
+  load,
   error,
   copied,
   muted,
@@ -143,8 +146,14 @@ export function EntryScreen({
           </div>
         )}
 
-        <button type="submit" className="enter-btn" disabled={joining}>
-          <span>{joining ? 'Entering the yard…' : 'Play now'}</span>
+        {!load.done && (
+          <div className="load-bar" role="progressbar" aria-valuemin={0} aria-valuemax={load.total} aria-valuenow={load.loaded} aria-label="Loading fighters and weapons">
+            <span style={{ width: `${Math.round((load.loaded / Math.max(1, load.total)) * 100)}%` }} />
+          </div>
+        )}
+
+        <button type="submit" className="enter-btn" disabled={joining || !load.done}>
+          <span>{joining ? 'Entering the yard…' : !load.done ? `Loading fighters… ${load.loaded}/${load.total}` : 'Play now'}</span>
           <span className="enter-arrow" aria-hidden="true">
             →
           </span>
@@ -191,7 +200,10 @@ export function EntryScreen({
           </section>
         )}
       </form>
-      <div className="entry-foot">No account. No download. Share the link so friends land in the same yard.</div>
+      <div className="entry-foot">
+        No account. No download. Share the link so friends land in the same yard.
+        <span className="entry-credit">3D models: KayKit Adventurers (Kay Lousberg, CC0) · Kenney Blaster Kit (CC0)</span>
+      </div>
     </div>
   );
 }

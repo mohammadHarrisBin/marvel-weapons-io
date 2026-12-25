@@ -20,6 +20,7 @@ import {
   ShieldModel,
   SlingRingModel,
   createGauntlet,
+  createHeroPlayer,
   createMjolnir,
   createPlayerModel,
   createRepulsor,
@@ -27,6 +28,8 @@ import {
   createSlingRing,
   paletteForId,
 } from './props';
+import { HeroRig, pickHero, type GameAssets } from './assets';
+import { metalTexture } from './textures';
 import { Yard, buildYard } from './yard';
 import {
   ArenaCallbacks,
@@ -126,6 +129,8 @@ interface Actor {
   weapon: WeaponId;
   root: THREE.Group;
   model: PlayerModel;
+  rig: HeroRig | null;
+  deathT: number;
   hammerPivot: THREE.Group;
   handHammerGlow: THREE.Sprite;
   gauntlet: GauntletModel;
@@ -341,6 +346,7 @@ function weaponColor(k: FxKind | WeaponId): string {
  * predicts its own movement and casts, and smooths remote snapshots.
  */
 export class ArenaClient {
+  private assets: GameAssets | null = null;
   private canvas: HTMLCanvasElement;
   private cb: ArenaCallbacks;
   private renderer!: THREE.WebGLRenderer;
@@ -495,6 +501,11 @@ export class ArenaClient {
   }
 
   // ------------------------------------------------------------ Networking
+
+  /** Hand over the loaded CC0 models. Call before connect so actors spawn with them. */
+  setAssets(assets: GameAssets | null): void {
+    this.assets = assets;
+  }
 
   connect(info: JoinInfo): Promise<void> {
     this.joinInfo = { ...info, name: info.name.trim().slice(0, 14) };
@@ -952,6 +963,13 @@ export class ArenaClient {
           actor.hitFlash = 0;
           actor.tilt = 0;
           actor.tiltVel = 0;
+          actor.deathT = 0;
+          actor.rig?.revive();
+        }
+      } else if (actor.rig) {
+        if (wasAlive && actor.deathT === 0) {
+          actor.deathT = 0.001;
+          actor.rig.die();
         }
       } else {
         actor.root.visible = false;
@@ -1209,7 +1227,7 @@ export class ArenaClient {
       this.fxLights.push({ light, remaining: 0, life: 1, peak: 0, flicker: false });
     }
 
-    this.orbitGeo = new THREE.TorusGeometry(0.24, 0.052, 10, 24);
+    this.orbitGeo = new THREE.TorusGeometry(0.2, 0.042, 12, 32);
     this.orbitHaloMat = new THREE.SpriteMaterial({
       map: glowTexture(),
       color: '#ffb347',
@@ -1219,12 +1237,13 @@ export class ArenaClient {
       depthWrite: false,
       toneMapped: false,
     });
-    this.ringShotGeo = new THREE.TorusGeometry(0.27, 0.055, 10, 22);
+    this.ringShotGeo = new THREE.TorusGeometry(0.23, 0.046, 12, 28);
     this.ringShotMat = new THREE.MeshStandardMaterial({
       color: '#ffd36a',
+      map: metalTexture('#d3a14a'),
       emissive: '#ff9b24',
-      emissiveIntensity: 2.6,
-      metalness: 0.85,
+      emissiveIntensity: 2.1,
+      metalness: 0.9,
       roughness: 0.2,
     });
     this.ringShotGlowMat = new THREE.SpriteMaterial({
@@ -1334,41 +1353,86 @@ export class ArenaClient {
 
   private createActor(np: NetPlayer, isLocal: boolean): Actor {
     const scene = this.scene;
-    const model = createPlayerModel(paletteForId(np.id));
+    const palette = paletteForId(np.id);
+    const hero = pickHero(this.assets, np.id);
+    let model: PlayerModel;
+    let rig: HeroRig | null = null;
+    if (hero) {
+      const built = createHeroPlayer(palette, hero);
+      model = built.model;
+      rig = built.rig;
+    } else {
+      model = createPlayerModel(palette);
+    }
     const root = model.root;
     root.position.set(np.x, 0, np.z);
     root.rotation.y = np.facing;
     root.visible = false;
     scene.add(root);
 
-    // Mjolnir in the right hand
+    // Mjolnir in the right hand (skinned hero or procedural fighter)
     const hammerPivot = new THREE.Group();
-    hammerPivot.position.set(0, 0.04, 0.03);
     const handHammer = createMjolnir();
     handHammer.group.scale.setScalar(0.95);
     hammerPivot.add(handHammer.group);
+    if (rig) {
+      // KayKit handslot axes in idle: +X points down the arm, +Y forward, +Z across the palm.
+      // Turn the hammer so its head rises above the fist and leans out from the hat brim.
+      hammerPivot.position.set(0, 0.02, 0.12);
+      hammerPivot.rotation.set(0, -0.38, -Math.PI / 2);
+      hammerPivot.scale.setScalar(1.45);
+    } else {
+      hammerPivot.position.set(0, 0.04, 0.03);
+    }
     model.handR.add(hammerPivot);
     const handHammerGlow = handHammer.glow;
 
     // Gauntlet and repulsor on the right forearm
     const gauntlet = createGauntlet();
-    model.foreR.add(gauntlet.group);
-    const repulsor = createRepulsor();
-    repulsor.group.scale.setScalar(0.96);
-    model.foreR.add(repulsor.group);
+    const repulsor = createRepulsor(this.assets?.repulsor ?? null);
+    if (rig) {
+      // Mount the forearm gear on the right-hand bone: fingers/muzzle run down the arm,
+      // stones and the emitter strip face outward.
+      const gauntletPivot = new THREE.Group();
+      gauntletPivot.position.set(-0.04, 0.12, 0.16);
+      gauntletPivot.rotation.set(0, 0, Math.PI / 2);
+      gauntletPivot.scale.setScalar(1.45);
+      gauntlet.group.rotation.set(0, Math.PI, 0);
+      gauntletPivot.add(gauntlet.group);
+      model.handR.add(gauntletPivot);
+
+      // Arm cannon points straight ahead out of the fist, like a forearm blaster.
+      const repulsorPivot = new THREE.Group();
+      repulsorPivot.position.set(-0.12, 0.12, 0.14);
+      repulsorPivot.rotation.set(0, 0, Math.PI);
+      repulsorPivot.scale.setScalar(1.7);
+      repulsorPivot.add(repulsor.group);
+      model.handR.add(repulsorPivot);
+    } else {
+      model.foreR.add(gauntlet.group);
+      repulsor.group.scale.setScalar(0.96);
+      model.foreR.add(repulsor.group);
+    }
 
     // Sling ring in the left hand
     const sling = createSlingRing();
-    sling.group.position.set(0.02, -0.13, 0.11);
-    sling.group.rotation.set(1.05, 0.25, 0);
+    if (rig) {
+      // Ring disc faces forward out of the palm.
+      sling.group.position.set(0, 0.14, 0.09);
+      sling.group.rotation.set(-Math.PI / 2, 0, 0);
+      sling.group.scale.setScalar(1.45);
+    } else {
+      sling.group.position.set(0.02, -0.13, 0.11);
+      sling.group.rotation.set(1.05, 0.25, 0);
+    }
     model.handL.add(sling.group);
 
     // Shield carried on the back / guard arm
     const shieldMount = new THREE.Group();
-    const shieldMountModel = createShield();
+    const shieldMountModel = createShield(this.assets?.shield ?? null);
     shieldMountModel.group.rotation.y = Math.PI;
     shieldMount.add(shieldMountModel.group);
-    shieldMount.position.set(0.78, 1.45, -0.22);
+    shieldMount.position.set(rig ? 0.26 : 0.78, rig ? 1.1 : 1.45, rig ? -0.38 : -0.22);
     shieldMount.scale.setScalar(0.92);
     root.add(shieldMount);
 
@@ -1376,9 +1440,10 @@ export class ArenaClient {
     const orbitGroup = new THREE.Group();
     const orbitMat = new THREE.MeshStandardMaterial({
       color: '#ffd36a',
+      map: metalTexture('#d3a14a'),
       emissive: '#ff9a1f',
-      emissiveIntensity: 2.3,
-      metalness: 0.9,
+      emissiveIntensity: 1.9,
+      metalness: 0.92,
       roughness: 0.22,
     });
     const orbitRings: { mesh: THREE.Mesh; phase: number }[] = [];
@@ -1464,6 +1529,8 @@ export class ArenaClient {
       weapon: np.weapon,
       root,
       model,
+      rig,
+      deathT: 0,
       hammerPivot,
       handHammerGlow,
       gauntlet,
@@ -1553,6 +1620,7 @@ export class ArenaClient {
     if (!actor) return;
     this.actors.delete(id);
     this.scene.remove(actor.root, actor.orbitGroup, actor.blockDome);
+    actor.rig?.dispose();
     actor.tagTex.dispose();
     (actor.tag.material as THREE.SpriteMaterial).dispose();
   }
@@ -1622,6 +1690,11 @@ export class ArenaClient {
     if (!actor.alive) {
       actor.orbitGroup.visible = false;
       actor.blockDome.visible = false;
+      if (actor.rig && actor.root.visible) {
+        actor.deathT += dt;
+        actor.rig.update(dt, false, false);
+        if (actor.deathT > 1.15) actor.root.visible = false;
+      }
       return;
     }
     if (actor.spawnT < 1) {
@@ -1676,6 +1749,10 @@ export class ArenaClient {
     actor.tiltVel += (-actor.tilt * 95 - actor.tiltVel * 7.2) * dt;
     actor.tilt += actor.tiltVel * dt;
 
+    if (actor.rig) {
+      // Skinned hero: AnimationMixer drives idle / run / block / one-shot attacks.
+      actor.rig.update(dt, actor.moveAmt > 0.25, blocking);
+    } else {
     // ----- Arm / torso pose
     const ap = clamp(actor.attackPulse, 0, 1);
     const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -1857,6 +1934,7 @@ export class ArenaClient {
     p.capeTrimR.position.y = -0.72 - Math.sin(capeSwing) * 0.4;
     p.capeTrimL.position.z = -0.345 - 0.44 * (1 - Math.cos(capeSwing));
     p.capeTrimR.position.z = -0.345 - 0.4 * (1 - Math.cos(capeSwing));
+    }
 
     this.updateActorWeaponIdle(actor, dt, charging, charge, chargeKind, blocking);
     this.updateNameTag(actor);
@@ -1884,12 +1962,17 @@ export class ArenaClient {
         m.scale.setScalar(0.9 + actor.orbitPulse * 0.3 + 0.045 * Math.sin(this.elapsed * 4 + i));
       }
       actor.orbitGroup.position.set(actor.pos.x, 0, actor.pos.z);
+      actor.orbitGroup.visible = true;
     }
 
     // Shield carry / block blend
     actor.blockT = damp(actor.blockT, blocking ? 1 : 0, 12, dt);
     const bt = actor.blockT;
-    actor.shieldMount.position.set(0.78 + (0.3 - 0.78) * bt, 1.45 + (1.34 - 1.45) * bt, -0.22 + (0.72 + 0.22) * bt);
+    if (actor.rig) {
+      actor.shieldMount.position.set(0.26 + (0.16 - 0.26) * bt, 1.1 + (1.0 - 1.1) * bt, -0.38 + (0.62 + 0.38) * bt);
+    } else {
+      actor.shieldMount.position.set(0.78 + (0.3 - 0.78) * bt, 1.45 + (1.34 - 1.45) * bt, -0.22 + (0.72 + 0.22) * bt);
+    }
     actor.shieldMount.rotation.set(-0.06 * bt, Math.PI * (1 - bt), 0);
     const dome = actor.isLocal ? this.blockDome : actor.blockDome;
     const dm = actor.isLocal ? this.domeMat : actor.domeMat;
@@ -3152,6 +3235,7 @@ export class ArenaClient {
     actor.attackPulseDur = dur;
     if (kind === 'unibeam') actor.beamPoseT = 0.75;
     if (kind === 'snap') actor.orbitPulse = 1;
+    actor.rig?.attack(actor.weapon, kind);
   }
 
   // ------------------------------------------------------------ Hits, kill feedback
@@ -3185,11 +3269,17 @@ export class ArenaClient {
       if (victim && victim.alive) {
         victim.hitFlash = 1;
         victim.tiltVel += rand(-1.2, 1.2) + 1.3;
+        victim.rig?.hit();
       }
       if (g.killed) {
         if (victim) {
           victim.alive = false;
-          victim.root.visible = false;
+          if (victim.rig) {
+            victim.deathT = 0.001;
+            victim.rig.die();
+          } else {
+            victim.root.visible = false;
+          }
           victim.orbitGroup.visible = false;
           victim.blockDome.visible = false;
         }
@@ -3420,7 +3510,7 @@ export class ArenaClient {
       ? new THREE.Vector3(fallback.pos.x, 1.5, fallback.pos.z)
       : new THREE.Vector3(clamp(aimX, A.xMin, A.xMax), 1.45, clamp(aimZ, A.zMin, A.zMax));
     if (waypoints.length === 0) waypoints.push(fb.clone());
-    const obj = createShield();
+    const obj = createShield(this.assets?.shield ?? null);
     obj.group.position.copy(start);
     this.scene.add(obj.group);
     actor.shieldFlights++;

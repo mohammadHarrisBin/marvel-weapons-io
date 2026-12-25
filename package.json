@@ -1,7 +1,7 @@
 {
   "name": "marvel-weapons-io",
   "private": true,
-  "version": "5.0.0",
+  "version": "6.0.0",
   "type": "module",
   "engines": {
     "node": ">=20.10"
@@ -11,7 +11,8 @@
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.mjs",
     "preview": "node server/index.mjs",
-    "test:mp": "node tests/multiplayer.test.mjs"
+    "test:mp": "node tests/multiplayer.test.mjs",
+    "assets": "node scripts/build-assets.mjs"
   },
   "dependencies": {
     "react": "^19.1.0",
@@ -20,6 +21,7 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@types/three": "^0.178.1",
